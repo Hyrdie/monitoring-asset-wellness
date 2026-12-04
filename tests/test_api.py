@@ -1,0 +1,162 @@
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+from sqlalchemy import select, text
+
+from .conftest import TEST_DB, build_workbook
+
+pytestmark = pytest.mark.skipif(not TEST_DB, reason="set TEST_DATABASE_URL to an empty PostgreSQL database")
+
+
+@pytest.fixture(scope="module")
+def app():
+    from alembic import command
+    from alembic.config import Config
+
+    from backend.db import engine
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+    command.upgrade(Config("alembic.ini"), "head")
+
+    from backend.db import SessionLocal
+    from backend.main import app
+    from backend.models import Role, User
+    from backend.security import hash_password
+    with SessionLocal() as db:
+        for name, role in [("admin", Role.admin), ("upl", Role.uploader), ("view", Role.viewer)]:
+            db.add(User(username=name, full_name=name.title(), role=role, password_hash=hash_password("password-123")))
+        db.commit()
+    return app
+
+
+def login(app, username, password="password-123"):
+    client = TestClient(app)
+    response = client.post("/api/auth/login", json={"username": username, "password": password})
+    assert response.status_code == 200, response.text
+    return client
+
+
+def actions(username=None):
+    from backend.db import SessionLocal
+    from backend.models import AuditLog
+    with SessionLocal() as db:
+        query = select(AuditLog.action).order_by(AuditLog.id)
+        if username:
+            query = query.where(AuditLog.username == username)
+        return db.scalars(query).all()
+
+
+def upload(client, content=None, day="2026-12-02"):
+    return client.post("/api/uploads", data={"snapshot_date": day},
+                       files={"file": ("CHECK DATA.xlsx", content or build_workbook(), "application/octet-stream")})
+
+
+def test_login_failures_are_audited(app):
+    client = TestClient(app)
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "wrong-pass"}).status_code == 401
+    assert client.post("/api/auth/login", json={"username": "ghost", "password": "wrong-pass"}).status_code == 401
+    assert client.get("/api/auth/me").status_code == 401
+    assert actions("ghost") == ["auth.login_failed"]
+    assert "auth.login_failed" in actions("admin")
+
+
+def test_roles(app):
+    viewer, uploader, admin = login(app, "view"), login(app, "upl"), login(app, "admin")
+    assert viewer.get("/api/auth/me").json()["role"] == "viewer"
+    assert upload(viewer).status_code == 403
+    assert viewer.get("/api/uploads").status_code == 403
+    assert viewer.get("/api/users").status_code == 403
+    assert viewer.get("/api/audit-logs").status_code == 403
+    assert uploader.get("/api/users").status_code == 403
+    assert uploader.get("/api/audit-logs").status_code == 403
+    assert uploader.get("/api/uploads").status_code == 200
+    assert admin.get("/api/users").status_code == 200
+    assert admin.get("/api/audit-logs").status_code == 200
+
+
+def test_upload_goes_live_and_is_recorded(app):
+    uploader, viewer = login(app, "upl"), login(app, "view")
+    assert viewer.get("/api/dashboard").status_code == 404
+
+    response = upload(uploader)
+    assert response.status_code == 201, response.text
+    assert response.json()["summary"] == {"maximo": 5, "unitRows": 3, "fo": 2, "sr": 3, "issues": 4}
+
+    data = viewer.get("/api/dashboard").json()
+    assert data["snapshot"] == "2026-12-02" and len(data["unitRows"]) == 3
+    assert data["history"][0]["states"]["BS01AAA10GH001-001"] == "MERAH"
+
+    # Re-uploading the same date replaces the snapshot; a later date becomes the live one.
+    assert upload(uploader).status_code == 201
+    assert upload(uploader, day="2026-12-03").status_code == 201
+    data = viewer.get("/api/dashboard").json()
+    assert data["snapshot"] == "2026-12-03" and [h["date"] for h in data["history"]] == ["2026-12-02", "2026-12-03"]
+
+    history = uploader.get("/api/uploads").json()
+    assert history["total"] == 3
+    assert [u["live"] for u in history["items"]] == [True, True, False]
+    file = uploader.get(f"/api/uploads/{history['items'][0]['id']}/file")
+    assert file.status_code == 200 and file.content[:2] == b"PK"
+    assert {"upload.succeeded", "upload.list", "upload.download"} <= set(actions("upl"))
+
+
+def test_bad_upload_is_recorded_as_failed(app):
+    uploader = login(app, "upl")
+    response = upload(uploader, content=b"not a workbook")
+    assert response.status_code == 422
+    latest = uploader.get("/api/uploads").json()["items"][0]
+    assert latest["status"] == "failed" and latest["error"]
+    assert "upload.failed" in actions("upl")
+    assert uploader.post("/api/uploads", data={"snapshot_date": "2026-12-02"},
+                         files={"file": ("data.csv", b"x", "text/csv")}).status_code == 400
+
+
+def test_exports(app):
+    viewer = login(app, "view")
+    upload(login(app, "upl"))
+    body = {"page": "fo", "table": "fo-rows", "title": "FO", "snapshot": "2026-12-02", "filters": "Semua data",
+            "headers": ["KKS", "Catatan"], "rows": [["BS01", "=HYPERLINK(\"x\")"]]}
+    csv = viewer.post("/api/exports/table", json={**body, "format": "csv"})
+    assert csv.status_code == 200
+    assert csv.content.decode("utf-8-sig").splitlines()[1] == '"BS01";"\'=HYPERLINK(""x"")"'
+    xlsx = viewer.post("/api/exports/table", json={**body, "format": "xlsx"})
+    cell = load_workbook(io.BytesIO(xlsx.content)).active["B2"]
+    assert cell.value == '=HYPERLINK("x")' and cell.data_type == "s"
+    full = viewer.get("/api/snapshots/2026-12-02/export")
+    assert full.status_code == 200
+    assert load_workbook(io.BytesIO(full.content)).sheetnames == [
+        "Info", "MAXIMO", "Sheet Unit", "Prioritas", "FO", "SR & WO", "Kualitas Data"]
+    assert actions("view").count("table.export") == 2 and "snapshot.export" in actions("view")
+
+
+def test_user_management(app):
+    admin = login(app, "admin")
+    created = admin.post("/api/users", json={"username": "New.User", "fullName": "N", "role": "viewer",
+                                             "password": "password-123"})
+    assert created.status_code == 201 and created.json()["username"] == "new.user"
+    assert admin.post("/api/users", json={"username": "new.user", "role": "viewer", "password": "password-123"}).status_code == 409
+    assert admin.post("/api/users", json={"username": "x", "role": "viewer", "password": "short"}).status_code == 422
+
+    user_id = created.json()["id"]
+    session = login(app, "new.user")
+    assert admin.patch(f"/api/users/{user_id}", json={"role": "uploader"}).status_code == 200
+    assert session.get("/api/auth/me").status_code == 401  # role change revokes existing sessions
+    session = login(app, "new.user")
+    assert session.get("/api/uploads").status_code == 200
+    assert admin.patch(f"/api/users/{user_id}", json={"isActive": False}).status_code == 200
+    assert session.get("/api/auth/me").status_code == 401
+    assert TestClient(app).post("/api/auth/login", json={"username": "new.user", "password": "password-123"}).status_code == 401
+
+    me = admin.get("/api/auth/me").json()
+    assert admin.patch(f"/api/users/{me['id']}", json={"role": "viewer"}).status_code == 400
+    assert admin.patch(f"/api/users/{me['id']}", json={"password": "another-pass-1"}).status_code == 200
+    assert admin.get("/api/auth/me").status_code == 200  # own session is reissued
+
+    logs = admin.get("/api/audit-logs", params={"action": "user.update"}).json()
+    assert logs["total"] == 3
+    assert logs["items"][0]["details"]["changes"] == {"password": "reset"}
+    assert admin.post("/api/auth/logout").status_code == 204
+    assert admin.get("/api/auth/me").status_code == 401
+    assert "auth.logout" in actions("admin")

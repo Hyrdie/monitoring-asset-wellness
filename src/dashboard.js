@@ -1,3 +1,5 @@
+import {download} from './api.js';
+
 export const pages = {
   summary: ['Ringkasan', 'Jumlah aset menurut Last Wellness di kolom N sheet BS, BM, dan BB.', '◫'],
   priority: ['Prioritas Tinjauan', 'Tindak lanjut dari sheet unit, diurutkan berdasarkan nilai ACR terbesar.', '≡'],
@@ -44,6 +46,7 @@ let previewFrom = '';
 let previewTo = '';
 const pagesOfTables = new Map();
 let actions = [];
+let externalPages = new Set();
 
 function act(callback) {
   return `data-action="${actions.push(callback) - 1}"`;
@@ -121,20 +124,23 @@ function metric(label, value, sub = '', color = '', callback) {
   return `<${tag} class="metric ${color}" ${callback ? `type="button" ${act(callback)}` : ''}><span>${label}</span><strong>${value}</strong>${sub ? `<small>${sub}</small>` : ''}</${tag}>`;
 }
 
-function csv(headers, rows) {
+async function exportTable(format, id, headers, rows) {
   const template = document.createElement('template');
   const plain = html => {
-    template.innerHTML = html.replaceAll('</li>', ' | ').replaceAll('<br>', ' ').replaceAll('</span>', ' ');
+    template.innerHTML = String(html).replaceAll('</li>', ' | ').replaceAll('<br>', ' ').replaceAll('</span>', ' ');
     return template.content.textContent.trim().replace(/ \|$/, '');
   };
-  const quote = value => '"' + (/^[=+\-@\t\r]/.test(value) ? "'" : '') + value.replaceAll('"', '""') + '"';
-  const encode = values => values.map(value => quote(plain(String(value)))).join(';');
-  const url = URL.createObjectURL(new Blob(['\uFEFF', [encode(headers), ...rows.map(encode)].join('\r\n')], {type:'text/csv;charset=utf-8'}));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `asset-wellness-${page}-${data.snapshot}.csv`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const status = document.getElementById(id + '-export-status');
+  if (status) status.textContent = 'Menyiapkan file…';
+  try {
+    await download('/api/exports/table', {method:'POST', body:{
+      format, page, table:id, title:pages[page][0], snapshot:data.snapshot, filters:activeFilterText(),
+      headers:headers.map(plain), rows:rows.map(row => row.map(plain)),
+    }});
+    if (status) status.textContent = '';
+  } catch (err) {
+    if (status) status.textContent = 'Ekspor gagal: ' + err.message;
+  }
 }
 
 async function copyTable(id, headers, rows) {
@@ -193,7 +199,9 @@ function table(id, headers, rows, {size = 20, className = '', exportable = true,
   <tbody>${slice.map(row => `<tr${row.highlight ? ' class="highlight"' : ''}>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
   <div class="pager"><small>${n(index * size + 1)}–${n(index * size + slice.length)} dari ${n(rows.length)}</small>
     ${rows.length > size ? `<button ${index === 0 ? 'disabled' : act(() => change(index - 1))}>Sebelumnya</button><button ${(index + 1) * size >= rows.length ? 'disabled' : act(() => change(index + 1))}>Berikutnya</button>` : ''}
-    ${exportable ? `<button ${act(() => csv(headers, rows))}>Ekspor CSV</button>` : ''}
+    ${exportable ? `<button ${act(() => exportTable('csv', id, headers, rows))}>Ekspor CSV</button>
+      <button ${act(() => exportTable('xlsx', id, headers, rows))}>Ekspor Excel</button>
+      <small id="${id}-export-status" role="status"></small>` : ''}
     ${copyable ? `<button type="button" ${act(() => copyTable(id, headers, rows))}>Salin sebagai tabel</button>
       <small id="${id}-copy-status" role="status"></small>` : ''}
   </div></div>`;
@@ -667,6 +675,7 @@ function renderContent() {
 
 function route() {
   const [requested, key] = location.hash.slice(1).split('/');
+  if (externalPages.has(requested)) return;
   page = Object.hasOwn(pages, requested) ? requested : 'summary';
   try {
     asset = page === 'detail' && key ? decodeURIComponent(key).toUpperCase() : '';
@@ -694,7 +703,8 @@ function updateFilter(control) {
   renderContent();
 }
 
-export function mountDashboard(result) {
+export function mountDashboard(result, {external = []} = {}) {
+  externalPages = new Set(external);
   const controller = new AbortController();
   const register = (target, type, listener) => target.addEventListener(type, listener, {signal:controller.signal});
 register($('#filters'), 'input', event => {

@@ -17,8 +17,14 @@ services:
     environment:
       # Defaults to the local db service; set DATABASE_URL in .env to use Supabase instead.
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/postgres}
-      DASHBOARD_USER: ${DASHBOARD_USER:?set DASHBOARD_USER in .env}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      COOKIE_SECURE: "false"
+      # Files go to Supabase Storage when both are set, otherwise to the uploads volume.
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      LOCAL_STORAGE_DIR: /data/uploads
+    volumes:
+      - uploads:/data/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -34,3 +40,4 @@ services:
 
 volumes:
   db-data:
+  uploads:

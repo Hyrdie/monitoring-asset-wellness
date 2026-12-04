@@ -133,3 +133,15 @@ main.login {margin:10vh auto;max-width:480px}
 .login input,.login button,.source button {padding:9px;border:1px solid var(--border);border-radius:6px}
 .login button {background:var(--accent);color:white;cursor:pointer}
 .source button {margin-top:8px;cursor:pointer}
+.nav-admin {margin-top:14px; padding-top:14px; border-top:1px solid #31495e}
+.signed-in {margin-top:12px}
+.source button {display:block; width:100%}
+.admin-form {display:flex; flex-wrap:wrap; gap:10px; align-items:end}
+.admin-form input[type="file"] {height:auto; padding:5px}
+.inline-form {display:inline-flex; flex-wrap:wrap; gap:6px; align-items:center}
+.inline-form input {width:170px}
+td.actions {white-space:nowrap}
+td.actions > * + * {margin-left:6px}
+.audit-details {max-width:520px; overflow-wrap:anywhere; font-size:.8rem}
+.form-error {color:var(--red); margin-top:10px; font-size:.88rem}
+.form-success {color:var(--green); margin-top:10px; font-size:.88rem}

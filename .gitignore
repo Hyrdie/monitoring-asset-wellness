@@ -4,3 +4,4 @@ dist/
 !.env.example
 .vercel/
 __pycache__/
+.pytest_cache/
