@@ -145,3 +145,53 @@ td.actions > * + * {margin-left:6px}
 .audit-details {max-width:520px; overflow-wrap:anywhere; font-size:.8rem}
 .form-error {color:var(--red); margin-top:10px; font-size:.88rem}
 .form-success {color:var(--green); margin-top:10px; font-size:.88rem}
+
+.chart-groups.pies {grid-template-columns:repeat(4,minmax(0,1fr))}
+.pie-group {display:grid; gap:8px; align-content:start}
+.pie {display:block; width:100%; max-width:170px; margin:4px auto; aspect-ratio:1}
+.pie path,.pie circle {stroke:#fff; stroke-width:1; cursor:pointer}
+.pie path:hover,.pie circle:hover {opacity:.82}
+.pie-legend {display:grid; gap:2px}
+.pie-legend button {display:grid; grid-template-columns:auto 1fr auto 52px; gap:7px; align-items:center; border-color:transparent; text-align:left; padding:3px 5px; font-size:.8rem}
+.pie-legend strong {font-variant-numeric:tabular-nums}
+.pie-legend small {text-align:right; font-variant-numeric:tabular-nums}
+.priority-groups {grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+@media(max-width:1300px) {.chart-groups.pies {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px) {.chart-groups.pies {grid-template-columns:1fr}}
+
+.month {position:relative}
+.month-tip {display:none; position:absolute; top:0; left:50%; transform:translateX(-50%); z-index:2; white-space:nowrap; background:var(--nav); color:#fff; font-size:.72rem; font-weight:600; padding:3px 7px; border-radius:6px; pointer-events:none}
+.month:first-child .month-tip {left:0; transform:none}
+.month:last-child .month-tip {left:auto; right:0; transform:none}
+.month:hover .month-tip,.month:focus-visible .month-tip {display:block}
+.metric.teal {border-top-color:var(--teal)}
+.bar-teal {--bar:var(--teal)}
+.bar-orange {--bar:#df833d}
+.judgement-focus {border:1px solid var(--accent); box-shadow:0 0 0 3px rgba(8,124,136,.08)}
+.judgement-focus h2 {font-size:1.25rem}
+.judgement-metrics {grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); margin:10px 0 14px}
+.judgement-focus .bar-row {font-size:.86rem; padding:5px}
+.judgement-focus .track {height:12px}
+.caution-panel {border:1px solid #df833d; border-left:5px solid #df833d}
+.caution-note {background:var(--orange-bg); color:var(--orange); border-radius:6px; padding:8px 10px; font-size:.84rem; margin:0 0 10px}
+.anomaly-card {border:1px solid #df833d; border-left:5px solid #df833d}
+.anomaly-grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; font-size:.85rem; color:var(--ink)}
+.anomaly-grid h3 {font-size:.85rem; margin:0 0 6px}
+.anomaly-grid p {margin:0 0 10px; line-height:1.5}
+.anomaly-card table.mini {width:auto; min-width:260px}
+.anomaly-card .checks {margin:0; padding-left:18px; display:grid; gap:6px; line-height:1.5}
+@media(max-width:800px) {.anomaly-grid {grid-template-columns:1fr}}
+a.pill {text-decoration:none}
+.report-buttons {display:inline-flex; flex-wrap:wrap; gap:6px; align-items:center}
+.report-buttons small {color:var(--muted)}
+.age-confirm {display:inline-flex; flex-wrap:wrap; gap:6px; align-items:center; background:var(--orange-bg); color:var(--orange); border-radius:6px; padding:6px 8px; font-size:.8rem; max-width:560px}
+.muted {color:var(--muted)}
+.age-card h3,.panel h3 {font-size:.95rem; margin:14px 0 6px}
+.age-facts {display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; margin:6px 0 12px}
+.age-facts dt {font-size:.77rem; color:var(--muted); font-weight:700}
+.age-facts dd {margin:2px 0 0; font-size:.9rem}
+.age-actions {display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; margin-bottom:6px}
+.age-actions label {display:grid; gap:3px; font-size:.77rem; color:var(--muted); font-weight:700; flex:1 1 260px}
+.age-actions input {font-size:.9rem; padding:7px 9px; border:1px solid var(--border); border-radius:6px}
+.age-actions label.age-select {flex:0 0 190px}
+.age-actions select {font-size:.9rem; padding:7px 9px; border:1px solid var(--border); border-radius:6px; background:var(--paper)}

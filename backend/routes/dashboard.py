@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from .. import audit, exports, snapshots
+from .. import audit, exports, report, snapshots
 from ..db import get_db
 from ..models import User
-from ..schemas import TableExport
+from ..schemas import TableExport, WellnessChanges, WellnessReport
 from ..security import any_user
 
 router = APIRouter(prefix="/api")
@@ -58,3 +58,29 @@ def export_table(body: TableExport, request: Request, db: Session = Depends(get_
     })
     db.commit()
     return download(content, name, media_type)
+
+
+@router.post("/exports/wellness-report")
+def export_wellness_report(body: WellnessReport, request: Request, db: Session = Depends(get_db), user: User = Depends(any_user)):
+    if any(len(row.counts) != len(body.periods) or any(len(c) != 3 for c in row.counts) for row in body.rows):
+        raise HTTPException(422, "Jumlah periode atau status tidak sesuai.")
+    stamp = "-vs-".join(p.split(" · ")[0].replace(" ", "-") for p in body.periods)
+    if body.format == "pptx":
+        content, media_type = report.report_pptx(body), report.PPTX
+    else:
+        content, media_type = report.report_xlsx(body), exports.XLSX
+    audit.record(db, request, "report.export", target_type="report", target_id=body.page, details={
+        "format": body.format, "periods": body.periods, "rows": len(body.rows),
+    })
+    db.commit()
+    return download(content, f"hasil-asset-wellness-{stamp}.{body.format}", media_type)
+
+
+@router.post("/exports/wellness-changes")
+def export_wellness_changes(body: WellnessChanges, request: Request, db: Session = Depends(get_db), user: User = Depends(any_user)):
+    stamp = "-vs-".join(p.split(" · ")[0].replace(" ", "-") for p in body.periods)
+    audit.record(db, request, "report.export", target_type="report", target_id=body.page, details={
+        "format": "docx", "periods": body.periods, "rows": len(body.rows),
+    })
+    db.commit()
+    return download(report.changes_docx(body), f"perubahan-asset-wellness-{stamp}.docx", report.DOCX)

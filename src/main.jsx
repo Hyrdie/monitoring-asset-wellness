@@ -18,8 +18,8 @@ function currentPage(user) {
   return 'summary';
 }
 
-function DashboardView({data, hidden}) {
-  useEffect(() => mountDashboard(data, {external: Object.keys(adminPages)}), [data]);
+function DashboardView({data, hidden, canConfirm}) {
+  useEffect(() => mountDashboard(data, {external: Object.keys(adminPages), canConfirm}), [data, canConfirm]);
   return <div hidden={hidden}><div id="filters"/><p id="announcement" className="sr-only" aria-live="polite"/><div id="content"/></div>;
 }
 
@@ -71,8 +71,7 @@ function Shell({user, onLogout, onExpired}) {
       <nav aria-label="Halaman dashboard">{Object.entries(pages).map(([id, [label, , icon]]) => link(id, label, icon))}</nav>
       {extra.length > 0 && <nav aria-label="Administrasi" className="nav-admin">{extra.map(([id, p]) => link(id, p.label, p.icon))}</nav>}
       <div className="source">
-        <span>Sumber data</span><strong>CHECK DATA.xlsx</strong>
-        <small>{date ? 'Snapshot · ' + date : 'Belum ada snapshot'}</small>
+        <span>Data terakhir</span><strong>{date || 'Belum ada data'}</strong>
         {data && <button onClick={exportSnapshot}>Ekspor snapshot (Excel)</button>}
         {exportStatus && <small role="status">{exportStatus}</small>}
         <span className="signed-in">{user.fullName || user.username} · {roleLabels[user.role]}</span>
@@ -81,7 +80,7 @@ function Shell({user, onLogout, onExpired}) {
     </aside>
     <main><header className="page-header"><div><p className="eyebrow">Monitoring Asset Wellness</p><h1>{title}</h1><p>{description}</p></div><span className="org">UBP Bukittinggi</span></header>
       {admin && <AdminPage id={page} user={user} onExpired={onExpired} onUploaded={loadData}/>}
-      {data ? <DashboardView data={data} hidden={Boolean(admin)}/>
+      {data ? <DashboardView data={data} hidden={Boolean(admin)} canConfirm={user.role !== 'viewer'}/>
         : !admin && <p className="empty">{dataError || 'Memuat dashboard…'}</p>}
     </main>
   </>;

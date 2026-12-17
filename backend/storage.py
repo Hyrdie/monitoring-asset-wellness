@@ -1,4 +1,4 @@
-"""Uploaded file storage: Supabase Storage when configured, otherwise a local directory."""
+"""Uploaded file storage: Supabase Storage when USE_SUPABASE_STORAGE is on, otherwise a local directory."""
 from pathlib import Path
 from urllib.parse import quote
 
@@ -11,12 +11,27 @@ class StorageError(Exception):
     pass
 
 
-def _supabase_url(path: str) -> str:
-    return f"{settings.supabase_url}/storage/v1/object/{settings.storage_bucket}/{quote(path)}"
+def _storage_config() -> tuple[str, str, str]:
+    if not settings.supabase_url or not settings.supabase_secret_key:
+        raise StorageError("Supabase Storage belum dikonfigurasi (SUPABASE_URL dan SUPABASE_SECRET_KEY).")
+    base_url = settings.supabase_url.rstrip("/")
+    if base_url.endswith("/rest/v1"):
+        raise StorageError("SUPABASE_URL tidak boleh diakhiri /rest/v1.")
+    return base_url, settings.supabase_secret_key, settings.supabase_storage_bucket
 
 
-def _headers() -> dict:
-    return {"Authorization": f"Bearer {settings.supabase_service_key}", "apikey": settings.supabase_service_key}
+def _object_url(base_url: str, bucket: str, path: str, *, authenticated: bool) -> str:
+    access = "authenticated/" if authenticated else ""
+    return f"{base_url}/storage/v1/object/{access}{quote(bucket, safe='')}/{quote(path, safe='/')}"
+
+
+def _headers(secret_key: str) -> dict[str, str]:
+    return {"apikey": secret_key, "Authorization": f"Bearer {secret_key}"}
+
+
+def _storage_error(action: str, response: httpx.Response) -> StorageError:
+    detail = response.text[:300] or response.reason_phrase
+    return StorageError(f"Gagal {action} file di Supabase Storage: {detail}")
 
 
 def _local_path(path: str) -> Path:
@@ -27,33 +42,42 @@ def _local_path(path: str) -> Path:
     return target
 
 
-def _backend() -> str:
-    if settings.supabase_url and settings.supabase_service_key:
-        return "supabase"
-    if settings.local_storage_dir:
-        return "local"
-    raise StorageError("Penyimpanan file belum dikonfigurasi (SUPABASE_URL atau LOCAL_STORAGE_DIR).")
-
-
 def put(path: str, content: bytes, content_type: str):
-    if _backend() == "local":
+    if not settings.use_supabase_storage:
         target = _local_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
         return
-    response = httpx.post(_supabase_url(path), content=content, timeout=30,
-                          headers={**_headers(), "Content-Type": content_type or "application/octet-stream"})
-    if response.status_code >= 300:
-        raise StorageError(f"Gagal menyimpan file ke Supabase Storage ({response.status_code}).")
+    base_url, secret_key, bucket = _storage_config()
+    headers = {
+        **_headers(secret_key),
+        "Content-Type": content_type or "application/octet-stream",
+        "cache-control": "no-cache",
+        "x-upsert": "true",
+    }
+    try:
+        response = httpx.post(_object_url(base_url, bucket, path, authenticated=False),
+                              headers=headers, content=content, timeout=30)
+    except httpx.HTTPError as exc:
+        raise StorageError("Tidak dapat terhubung ke Supabase Storage.") from exc
+    if response.status_code not in {200, 201}:
+        raise _storage_error("menyimpan", response)
 
 
 def get(path: str) -> bytes:
-    if _backend() == "local":
+    if not settings.use_supabase_storage:
         try:
             return _local_path(path).read_bytes()
         except FileNotFoundError as exc:
             raise StorageError("File tidak ditemukan.") from exc
-    response = httpx.get(_supabase_url(path), headers=_headers(), timeout=30)
-    if response.status_code >= 300:
-        raise StorageError(f"Gagal mengambil file dari Supabase Storage ({response.status_code}).")
+    base_url, secret_key, bucket = _storage_config()
+    try:
+        response = httpx.get(_object_url(base_url, bucket, path, authenticated=True),
+                             headers=_headers(secret_key), timeout=30)
+    except httpx.HTTPError as exc:
+        raise StorageError("Tidak dapat terhubung ke Supabase Storage.") from exc
+    if response.status_code == 404:
+        raise StorageError("File tidak ditemukan.")
+    if response.status_code != 200:
+        raise _storage_error("mengambil", response)
     return response.content

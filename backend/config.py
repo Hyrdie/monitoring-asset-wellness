@@ -22,10 +22,11 @@ class Settings:
     jwt_secret: str = os.getenv("JWT_SECRET", "")
     session_hours: int = int(os.getenv("SESSION_HOURS", "8"))
     cookie_secure: bool = os.getenv("COOKIE_SECURE", "true").lower() != "false"
-    supabase_url: str = os.getenv("SUPABASE_URL", "").rstrip("/")
-    supabase_service_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
-    storage_bucket: str = os.getenv("STORAGE_BUCKET", "uploads")
-    local_storage_dir: str = os.getenv("LOCAL_STORAGE_DIR", "")
+    use_supabase_storage: bool = os.getenv("USE_SUPABASE_STORAGE", "false").lower() == "true"
+    supabase_url: str = os.getenv("SUPABASE_URL", "")
+    supabase_secret_key: str = os.getenv("SUPABASE_SECRET_KEY", "")
+    supabase_storage_bucket: str = os.getenv("SUPABASE_STORAGE_BUCKET", "uploads")
+    local_storage_dir: str = os.getenv("LOCAL_STORAGE_DIR", "storage/uploads")
     max_upload_bytes: int = int(os.getenv("MAX_UPLOAD_MB", "4")) * 1024 * 1024
 
 

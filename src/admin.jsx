@@ -68,7 +68,7 @@ function Uploads({onExpired, onUploaded}) {
     setBusy(false);
     if (result) {
       const counts = result.summary;
-      setMessage(`Snapshot ${day(result.snapshotDate)} tersimpan: ${counts.unitRows} aset sheet unit, ${counts.maximo} baris MAXIMO, ${counts.fo} FO, ${counts.sr} SR.`);
+      setMessage(`Snapshot ${day(result.snapshotDate)} tersimpan: ${counts.unitRows} aset unit, ${counts.maximo} aset master, ${counts.wo ?? 0} WO.`);
       form.reset();
       onUploaded();
     }
@@ -79,7 +79,7 @@ function Uploads({onExpired, onUploaded}) {
   const fileAction = (label, path) => <button onClick={() => call(() => download(path), setError)}>{label}</button>;
   return <>
     <section className="panel"><div className="panel-head"><div><h2>Unggah workbook</h2>
-      <p>Format sama dengan CHECK DATA.xlsx (sheet BB, BS, BM, MAXIMO DATA, DATA OEE 2026, LIST SR). Mengunggah tanggal yang sudah ada akan menggantikan snapshot tersebut.</p></div></div>
+      <p>Format Database for Dashboard Asset Wellness (sheet BB, BS, BM, List of Assets, dan List of Work Orders). Mengunggah tanggal yang sudah ada akan menggantikan snapshot tersebut.</p></div></div>
       <form className="admin-form" onSubmit={submit}>
         <label className="control">File workbook<input type="file" name="file" accept=".xlsx" required/></label>
         <label className="control">Tanggal snapshot<input type="date" name="snapshot_date" defaultValue={today()} max={today()} required/></label>
@@ -98,7 +98,7 @@ function Uploads({onExpired, onUploaded}) {
         <td>{upload.filename}<br/><small>{bytes(upload.sizeBytes)}</small></td><td>{day(upload.snapshotDate)}</td>
         <td><span className={'pill ' + statusPill[upload.status][0]}>{statusPill[upload.status][1]}</span>
           {upload.live && <><br/><span className="pill neutral">Aktif</span></>}</td>
-        <td>{upload.error || (upload.summary ? `${upload.summary.unitRows} aset · ${upload.summary.maximo} MAXIMO · ${upload.summary.fo} FO · ${upload.summary.sr} SR` : '—')}</td>
+        <td>{upload.error || (upload.summary ? `${upload.summary.unitRows} aset · ${upload.summary.maximo} aset master · ${upload.summary.wo ?? 0} WO` : '—')}</td>
         <td className="actions">
           {upload.hasFile && fileAction('Unduh file', `/api/uploads/${upload.id}/file`)}
           {upload.live && fileAction('Ekspor Excel', `/api/snapshots/${upload.snapshotDate}/export`)}

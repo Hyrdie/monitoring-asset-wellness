@@ -43,9 +43,10 @@ Then import the repository in Vercel (root directory with `package.json` and `ve
 | --- | --- |
 | DATABASE_URL | Transaction pooler URL (port 6543) |
 | JWT_SECRET | Random string, at least 32 characters |
-| SUPABASE_URL | `https://<ref>.supabase.co` |
-| SUPABASE_SERVICE_ROLE_KEY | Service role key (server-side only, never `VITE_`) |
-| STORAGE_BUCKET | Optional, defaults to `uploads` |
+| USE_SUPABASE_STORAGE | `true` |
+| SUPABASE_URL | `https://<ref>.supabase.co` (without `/rest/v1`) |
+| SUPABASE_SECRET_KEY | Secret key (`sb_secret_...`); server-side only, never `VITE_` |
+| SUPABASE_STORAGE_BUCKET | Optional, defaults to `uploads` |
 
 Run `alembic upgrade head` against Supabase before deploying any change that adds a migration. Vercel does not run migrations.
 
@@ -60,7 +61,7 @@ docker compose exec api python -m backend.manage create-user admin --role admin
 docker compose exec api python -m backend.manage import-seed
 ```
 
-Open http://localhost:8080 (override with `WEB_PORT`). The API container runs migrations on start. Without `DATABASE_URL` it uses the bundled Postgres; without Supabase credentials, uploads are stored in a Docker volume. Reset everything with `docker compose down -v`.
+Open http://localhost:8080 (override with `WEB_PORT`). The API container runs migrations on start. Without `DATABASE_URL` it uses the bundled Postgres; unless `USE_SUPABASE_STORAGE=true`, uploads are stored in a Docker volume. Reset everything with `docker compose down -v`.
 
 For frontend work, `npm run dev` proxies `/api` to `localhost:8000`.
 

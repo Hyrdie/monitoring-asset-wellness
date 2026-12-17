@@ -3,11 +3,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 
-from .routes import audit_logs, auth, dashboard, uploads, users
+from .routes import age_confirmations, audit_logs, auth, dashboard, uploads, users
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
-for module in (auth, users, dashboard, uploads, audit_logs):
+for module in (auth, users, dashboard, uploads, audit_logs, age_confirmations):
     app.include_router(module.router)
 
 

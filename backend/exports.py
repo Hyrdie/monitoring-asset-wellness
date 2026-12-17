@@ -56,21 +56,23 @@ def table_xlsx(title: str, headers: list[str], rows: list[list[str]]) -> bytes:
 
 
 _SNAPSHOT_SHEETS = [
-    ("MAXIMO", "maximo", [
+    ("Aset", "maximo", [
         ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"), ("Last Wellness", "wellness"),
         ("Status operasi", "operation"), ("Last ACR", "maxAcr"), ("Last MPI", "mpi"), ("Tanggal Judgement", "judgement"),
         ("Install Date", "install"), ("Rekomendasi Program", "program"), ("Last WO", "lastWO"),
         ("WO Eng. Judgement", "judgementWO"), ("Status WO Eng. Judgement", "judgementWOStatus"), ("Parent", "parent"),
         ("Sistem", "systems"),
     ]),
-    ("Sheet Unit", "unitRows", [
-        ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"), ("Asset Wellness sheet", "sheetWell"),
-        ("Last Wellness", "summaryWell"), ("ACR", "sheetAcr"), ("Umur operasi", "sheetAge"), ("Tindak lanjut", "points"),
+    ("Unit", "unitRows", [
+        ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"),
+        ("Last Wellness", "summaryWell"), ("ACR", "sheetAcr"), ("Umur KK Asset Wellness", "sheetAge"), ("Umur Operasi", "operatingAge"), ("Ketersediaan Spare Part", "spare"), ("Tindak lanjut", "points"),
         ("Riwayat FO", "actionFO"), ("Top 30% ACR", "top"), ("Sistem", "systems"),
     ]),
     ("Prioritas", "priority", [
-        ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"), ("Last Wellness", "wellness"),
+        ("Kategori", "group"), ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"), ("Last Wellness", "wellness"),
         ("ACR", "sheetAcr"), ("Top 30% ACR", "top"), ("Tindak lanjut", "points"),
+        ("Umur Operasi", "operatingAge"), ("Last Engineering Judgement", "judgement"),
+        ("Sudah ditinjau (Judgement < 1 bulan)", "reviewed"),
     ]),
     ("FO", "fo", [
         ("Mulai", "start"), ("Berakhir", "end"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Sistem", "system"),
@@ -79,6 +81,10 @@ _SNAPSHOT_SHEETS = [
     ("SR & WO", "sr", [
         ("No. SR", "id"), ("Reported Date", "date"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Uraian", "desc"),
         ("Jenis", "type"), ("Status SR", "status"), ("WO", "wo"), ("Status WO", "woStatus"),
+    ]),
+    ("WO", "wo", [
+        ("No. WO", "id"), ("Tanggal lapor", "date"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Uraian", "desc"),
+        ("Tipe", "type"), ("Status", "status"), ("Selesai", "finish"), ("No. SR", "sr"),
     ]),
     ("Kualitas Data", "issues", [
         ("Temuan", "kind"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Catatan", "note"),

@@ -4,3 +4,4 @@ tests
 migrations
 alembic.ini
 seed
+storage/

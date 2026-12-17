@@ -1,4 +1,4 @@
-"""Converts the CHECK DATA.xlsx workbook into the dashboard dataset."""
+"""Converts the Database for Dashboard Asset Wellness workbook into the dashboard dataset."""
 import re
 from collections import Counter, defaultdict
 from datetime import date, datetime
@@ -55,7 +55,12 @@ def strip_bracket(value):
 
 def rows(ws, header_row):
     it = ws.iter_rows(min_row=header_row, values_only=True)
-    header = [text(h) for h in next(it)]
+    header, seen = [], Counter()
+    for h in next(it):
+        name = text(h)
+        seen[name] += 1
+        # A repeated header (List of Work Orders has two "Description" columns) keeps the first one under its name.
+        header.append(name if seen[name] == 1 else f"{name} ({seen[name]})")
     for row in it:
         if any(v not in (None, "") for v in row):
             yield dict(zip(header, row))
@@ -64,7 +69,7 @@ def rows(ws, header_row):
 def unit_sheet_rows(ws):
     started = False
     for row in ws.iter_rows(values_only=True):
-        row = list(row) + [None] * (20 - len(row))
+        row = list(row) + [None] * (15 - len(row))
         if not started:
             started = text(row[1]).upper() == "KKS NUMBER"
             continue
@@ -73,17 +78,31 @@ def unit_sheet_rows(ws):
             yield kks, row
 
 
+ASSETS_SHEET = "List of Assets"
+WO_SHEET = "List of Work Orders"
+NON_TACTICAL = ("EM", "CM")  # Work Order EM & CM: non-tactical maintenance
+TACTICAL = ("CD",)           # Work Order CD: tactical maintenance
+
+
+def wo_kinds(points):
+    """Work-order types named in Tindak Lanjut (column N), e.g. "EM (1x), CD (3x)" gives {"EM", "CD"}."""
+    return {m for p in points for m in re.findall(r"\b(EM|CM|CD)\b", p.upper())}
+
+
 def parse(content, snapshot):
+    """Database for Dashboard Asset Wellness: sheets BB, BS, BM, List of Assets and List of Work Orders."""
     wb = openpyxl.load_workbook(BytesIO(content), read_only=True, data_only=True)
-    missing = [name for name in [*UNIT_SHEETS, "MAXIMO DATA", "DATA OEE 2026", "LIST SR"] if name not in wb.sheetnames]
+    missing = [name for name in [*UNIT_SHEETS, ASSETS_SHEET, WO_SHEET] if name not in wb.sheetnames]
     if missing:
         raise ValueError("Sheet tidak ditemukan: " + ", ".join(missing))
 
-    raw_maximo = list(rows(wb["MAXIMO DATA"], 1))
-    desc_by_kks = {text(r.get("Asset")).upper(): text(r.get("Description")) for r in raw_maximo}
+    raw_assets = list(rows(wb[ASSETS_SHEET], 1))
+    desc_by_kks = {text(r.get("Asset")).upper(): text(r.get("Description")) for r in raw_assets}
     maximo = []
-    for r in raw_maximo:
+    for r in raw_assets:
         kks = text(r.get("Asset")).upper()
+        if not kks:
+            continue
         parent = text(r.get("Parent")).upper()
         plant, unit = location(text(r.get("Unit")), kks)
         install = r.get("Install Date")
@@ -100,63 +119,38 @@ def parse(content, snapshot):
     by_kks = {r["kks"]: r for r in maximo}
     duplicates = sorted(k for k, n in Counter(r["kks"] for r in maximo).items() if n > 1)
     if duplicates:
-        raise ValueError("KKS duplikat di MAXIMO DATA: " + ", ".join(duplicates[:10]))
+        raise ValueError(f"KKS duplikat di {ASSETS_SHEET}: " + ", ".join(duplicates[:10]))
 
-    fo = []
-    observed = set()
-    for r in rows(wb["DATA OEE 2026"], 2):
-        start = r.get("MULAI")
-        if isinstance(start, datetime):
-            observed.add(start.strftime("%Y-%m"))
-        if text(r.get("STATUS PENYEBAB")).upper() != "FO":
-            continue
-        name = text(r.get("NAMA UNIT")).upper()
-        found = re.search(r"PLTA (BATANG AGAM|SINGKARAK|MANINJAU)\s*#\s*(\d+)", name)
-        fo.append({
-            "kks": text(r.get("NO ASSET")).upper(),
-            "plant": found.group(1).title() if found else "", "unit": f"Unit {int(found.group(2))}" if found else UNKNOWN_UNIT,
-            "system": text(r.get("SYSTEM/EQUIPMENT CAUSE CODE")), "desc": text(r.get("Desciption")),
-            "start": iso(start), "end": iso(r.get("BERAKHIR")), "mwh": number(r.get("MWH LOSSES")),
-            "action": text(r.get("ACTION PLAN")), "_source": text(r.get("NAMA UNIT")),
-        })
-
-    for event in fo:
-        if event["kks"] in by_kks and event["system"]:
-            by_kks[event["kks"]]["systems"] = [event["system"]]
-
-    sr = []
-    for r in rows(wb["LIST SR"], 1):
-        status = text(r.get("Status")).upper()
-        if status == "CANCEL":
-            continue
+    wo = []
+    for r in rows(wb[WO_SHEET], 1):
         kks = text(r.get("Asset")).upper()
-        plant, unit = location(text(r.get("Unit")), kks)
-        sr.append({
-            "kks": kks, "plant": plant, "unit": unit, "id": text(r.get("Service Request")),
-            "desc": text(r.get("Description")), "status": status, "wo": text(r.get("Work Order")),
-            "woStatus": text(r.get("Work Order Status")), "type": text(r.get("SR Type")),
-            "date": iso(r.get("Reported Date")), "systems": by_kks[kks]["systems"] if kks in by_kks else [],
+        number_ = text(r.get("Work Order"))
+        if not kks or not number_:
+            continue
+        plant, unit = location(text(r.get("Unit")), text(r.get("Location")), kks)
+        wo.append({
+            "kks": kks, "plant": plant, "unit": unit, "id": number_, "desc": text(r.get("Description")),
+            "type": text(r.get("Work Type")).upper(), "status": text(r.get("Status")).upper(),
+            "date": iso(r.get("WO Report Date")), "finish": iso(r.get("Actual Finish")),
+            "sr": text(r.get("Nomor SR")), "systems": by_kks[kks]["systems"] if kks in by_kks else [],
         })
-
-    sr_ids = defaultdict(set)
-    for request in sr:
-        sr_ids[request["kks"]].add(request["id"])
 
     unit_rows = []
     for name in UNIT_SHEETS:
         for kks, row in unit_sheet_rows(wb[name]):
             official = by_kks.get(kks)
             plant, unit = location(kks)
-            points = [p for p in (text(x) for x in text(row[19]).split("|")) if p]
-            if len(sr_ids[kks]) < 2:
-                points = [p for p in points if not p.upper().startswith("ADA ≥2 SR")]
+            points = [p for p in (text(x) for x in text(row[13]).split(",")) if p]
+            sheet_well = text(row[9]).upper()
+            summary = official["wellness"] if official and official["wellness"] in VALID else sheet_well
             unit_rows.append({
                 "kks": kks, "plant": plant, "unit": unit, "desc": text(row[2]),
-                "sheetWell": text(row[9]).upper(), "summaryWell": text(row[13]).upper(),
-                "sheetAcr": number(row[10]), "sheetAge": text(row[5]), "points": points,
-                "actionFO": any(p.upper().startswith("ADA RIWAYAT FO") for p in points),
+                "sheetWell": sheet_well, "summaryWell": summary, "wellness": summary,
+                "sheetAcr": number(row[10]), "sheetMpi": number(row[11]), "sheetAge": text(row[5]),
+                "ageCategory": text(row[6]).upper(), "operatingAge": text(row[14]), "spare": text(row[8]), "points": points,
+                "condition": text(row[3]), "conditionCategory": text(row[4]).upper(),
+                "actionFO": bool(wo_kinds(points) & set(NON_TACTICAL)),
                 "top": False, "systems": official["systems"] if official else [],
-                "wellness": text(row[13]).upper(),
             })
 
     scores = sorted(r["sheetAcr"] for r in unit_rows if r["sheetAcr"] is not None)
@@ -168,20 +162,25 @@ def parse(content, snapshot):
     for r in maximo:
         if r["wellness"] not in VALID:
             note = "Last Wellness kosong" if not r["wellness"] else f"Last Wellness tidak valid: {r['wellness']}"
-            issues.append(issue("Wellness MAXIMO kosong/tidak valid", r, note))
+            issues.append(issue("Wellness kosong/tidak valid", r, note))
         if not r["plant"]:
-            issues.append(issue("PLTA belum terpetakan", r, "MAXIMO DATA"))
-    for r in fo:
-        if r["kks"] not in by_kks:
-            issues.append(issue("FO tanpa pasangan MAXIMO", {**r, "systems": [r["system"]] if r["system"] else []}, r.pop("_source")))
-        else:
-            r.pop("_source")
+            issues.append(issue("PLTA belum terpetakan", r, "Kode unit tidak dikenali"))
 
+    # This workbook has no OEE (FO) or SR sheet.
     return {
-        "snapshot": snapshot, "maximo": maximo, "unitRows": unit_rows, "fo": fo, "sr": sr, "issues": issues,
+        "snapshot": snapshot, "maximo": maximo, "unitRows": unit_rows, "fo": [], "sr": [], "wo": wo, "issues": issues,
         "cutoff": cutoff, "size": len(scores), "topCount": sum(r["top"] for r in unit_rows),
-        "observedMonths": sorted(observed),
+        "observedMonths": [],
     }
+
+
+def mpi_top(unit_rows):
+    """Top 10% MPI (highest values): the 90th-percentile cutoff, rows at or above it flagged topMpi."""
+    scores = sorted(r["sheetMpi"] for r in unit_rows if r.get("sheetMpi") is not None)
+    cutoff = percentile(scores, 0.9)
+    for r in unit_rows:
+        r["topMpi"] = cutoff is not None and r.get("sheetMpi") is not None and r["sheetMpi"] >= cutoff
+    return cutoff, len(scores), sum(r["topMpi"] for r in unit_rows)
 
 
 def issue(kind, row, note):
@@ -197,9 +196,66 @@ def percentile(values, q):
     return values[low] + (values[high] - values[low]) * (position - low)
 
 
-def priority(unit_rows):
-    rows = [r for r in unit_rows if r["actionFO"] or len(r["points"]) >= 3]
-    return sorted(rows, key=lambda r: -(r["sheetAcr"] or 0))
+PRIORITY_GROUPS = [
+    "Top 30% ACR · Ada WO EM/CM", "Top 30% ACR · Ada WO CD",
+    "Di luar Top 30% ACR · Ada WO EM/CM", "Di luar Top 30% ACR · Ada WO CD",
+    "Tanpa riwayat WO · ACR tertinggi",
+]
+
+
+def priority_group(row):
+    """1-5 from Tindak Lanjut (column N): Top 30% ACR with WO EM/CM, then with WO CD; the same outside the Top 30%;
+    then assets without WO history. One occurrence is enough; the count does not matter."""
+    kinds = wo_kinds(row["points"])
+    if kinds & set(NON_TACTICAL):
+        kind = 1
+    elif kinds & set(TACTICAL):
+        kind = 2
+    else:
+        return 5
+    return kind if row["top"] else kind + 2
+
+
+REVIEWED_DAYS = 90  # every asset is reviewed again 90 days after its last Engineering Judgement
+
+
+def review_window(row):
+    return REVIEWED_DAYS
+
+
+def reviewed(judgement, snapshot, days=REVIEWED_DAYS):
+    """Engineering Judgement updated within `days` before the data date: treated as already checked."""
+    if not judgement or not snapshot:
+        return False
+    try:
+        age = (date.fromisoformat(snapshot[:10]) - date.fromisoformat(judgement[:10])).days
+    except ValueError:
+        return False
+    return age <= days
+
+
+def em_cm_dates(wo):
+    """Report dates of WO EM/CM per KKS, counting only WOs whose description names their type (as Tindak Lanjut does)."""
+    dates = defaultdict(list)
+    for w in wo or []:
+        if w["type"] in NON_TACTICAL and re.search(rf"\b{w['type']}\b", w["desc"].upper()) and w.get("date"):
+            dates[w["kks"]].append(w["date"][:10])
+    return dates
+
+
+def priority(unit_rows, maximo=None, snapshot=None, wo=None):
+    """All unit rows ranked by group. An asset counts as already reviewed ("reviewed", left out of the review list)
+    when its Engineering Judgement is within 90 days of the data date, unless a WO EM/CM was reported after that
+    Judgement."""
+    judgements = {m["kks"]: m.get("judgement", "") for m in maximo or []}
+    later = em_cm_dates(wo)
+    rows = []
+    for r in unit_rows:
+        judgement = judgements.get(r["kks"], "")
+        new_em_cm = bool(judgement) and any(d > judgement[:10] for d in later.get(r["kks"], []))
+        rows.append({**r, "group": priority_group(r), "judgement": judgement, "reviewWindow": review_window(r),
+                     "newEmCm": new_em_cm, "reviewed": reviewed(judgement, snapshot, review_window(r)) and not new_em_cm})
+    return sorted(rows, key=lambda r: (r["group"], -(r["sheetAcr"] if r["sheetAcr"] is not None else float("-inf")), r["kks"]))
 
 
 def history(snapshots):

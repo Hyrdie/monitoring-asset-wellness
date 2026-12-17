@@ -123,6 +123,12 @@ class UnitAsset(Base):
     last_wellness: Mapped[str] = mapped_column(String(32))
     sheet_acr: Mapped[float | None] = mapped_column(Float)
     sheet_age: Mapped[str] = mapped_column(String(64))
+    operating_age: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    spare_parts: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    sheet_mpi: Mapped[float | None] = mapped_column(Float)
+    age_category: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    condition_text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    condition_category: Mapped[str] = mapped_column(String(16), default="", server_default="")
     follow_up_points: Mapped[list[str]] = mapped_column(TextArray)
     has_fo_history: Mapped[bool] = mapped_column(Boolean)
     top_acr: Mapped[bool] = mapped_column(Boolean)
@@ -165,6 +171,25 @@ class ServiceRequest(Base):
     systems: Mapped[list[str]] = mapped_column(TextArray)
 
 
+class WorkOrder(Base):
+    __tablename__ = "work_orders"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    snapshot_id: Mapped[int] = _snapshot_fk()
+    position: Mapped[int] = mapped_column(Integer)
+    wo_number: Mapped[str] = mapped_column(String(128))
+    kks: Mapped[str] = mapped_column(String(64), index=True)
+    plant: Mapped[str] = mapped_column(String(64))
+    unit: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(Text)
+    work_type: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32))
+    reported_at: Mapped[datetime | None] = mapped_column(DateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    sr_number: Mapped[str] = mapped_column(String(128))
+    systems: Mapped[list[str]] = mapped_column(TextArray)
+
+
 class DataIssue(Base):
     __tablename__ = "data_issues"
 
@@ -177,6 +202,22 @@ class DataIssue(Base):
     unit: Mapped[str] = mapped_column(String(64))
     note: Mapped[str] = mapped_column(Text)
     systems: Mapped[list[str]] = mapped_column(TextArray)
+
+
+class AgeConfirmation(Base):
+    """A user's check of whether an asset's age category (M/T/ST) still matches its current condition."""
+    __tablename__ = "age_confirmations"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    kks: Mapped[str] = mapped_column(String(64), index=True)
+    category: Mapped[str] = mapped_column(String(16))  # category recorded in the data at the time
+    confirmed_category: Mapped[str] = mapped_column(String(16), default="", server_default="")  # M, T or ST
+    decision: Mapped[str] = mapped_column(String(16))  # "sesuai" when confirmed equals recorded, else "tidak_sesuai"
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    username: Mapped[str] = mapped_column(String(64))
+    full_name: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
 class AuditLog(Base):

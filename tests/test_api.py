@@ -82,7 +82,7 @@ def test_upload_goes_live_and_is_recorded(app):
 
     response = upload(uploader)
     assert response.status_code == 201, response.text
-    assert response.json()["summary"] == {"maximo": 5, "unitRows": 3, "fo": 2, "sr": 3, "issues": 4}
+    assert response.json()["summary"] == {"maximo": 5, "unitRows": 3, "fo": 0, "sr": 0, "wo": 3, "issues": 3}
 
     data = viewer.get("/api/dashboard").json()
     assert data["snapshot"] == "2026-12-02" and len(data["unitRows"]) == 3
@@ -127,7 +127,7 @@ def test_exports(app):
     full = viewer.get("/api/snapshots/2026-12-02/export")
     assert full.status_code == 200
     assert load_workbook(io.BytesIO(full.content)).sheetnames == [
-        "Info", "MAXIMO", "Sheet Unit", "Prioritas", "FO", "SR & WO", "Kualitas Data"]
+        "Info", "Aset", "Unit", "Prioritas", "FO", "SR & WO", "WO", "Kualitas Data"]
     assert actions("view").count("table.export") == 2 and "snapshot.export" in actions("view")
 
 
@@ -160,3 +160,18 @@ def test_user_management(app):
     assert admin.post("/api/auth/logout").status_code == 204
     assert admin.get("/api/auth/me").status_code == 401
     assert "auth.logout" in actions("admin")
+
+
+def test_age_confirmations(app):
+    uploader, viewer = login(app, "upl"), login(app, "view")
+    body = {"kks": "bs01aaa10gh001-001", "category": "m", "confirmed": "ST", "note": "Umur operasi 29 tahun"}
+    assert viewer.post("/api/age-confirmations", json=body).status_code == 403
+    assert uploader.post("/api/age-confirmations", json={**body, "confirmed": "X"}).status_code == 422
+    created = uploader.post("/api/age-confirmations", json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["kks"] == "BS01AAA10GH001-001"
+    assert (created.json()["category"], created.json()["confirmed"], created.json()["decision"]) == ("M", "ST", "tidak_sesuai")
+    same = uploader.post("/api/age-confirmations", json={**body, "confirmed": "M"}).json()
+    assert same["decision"] == "sesuai"
+    history = viewer.get("/api/age-confirmations").json()
+    assert [(h["username"], h["confirmed"]) for h in history] == [("upl", "M"), ("upl", "ST")]

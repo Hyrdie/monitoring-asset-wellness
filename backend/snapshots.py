@@ -5,7 +5,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from . import workbook
-from .models import DataIssue, ForcedOutage, MaximoAsset, ServiceRequest, Snapshot, UnitAsset
+from .models import DataIssue, ForcedOutage, MaximoAsset, ServiceRequest, Snapshot, UnitAsset, WorkOrder
 
 
 def _dt(value):
@@ -35,7 +35,7 @@ _TABLES = [
     ]),
     (UnitAsset, "unitRows", [
         ("kks", "kks"), ("plant", "plant"), ("unit", "unit"), ("description", "desc"), ("sheet_wellness", "sheetWell"),
-        ("last_wellness", "summaryWell"), ("sheet_acr", "sheetAcr"), ("sheet_age", "sheetAge"), ("follow_up_points", "points"),
+        ("last_wellness", "summaryWell"), ("sheet_acr", "sheetAcr"), ("sheet_age", "sheetAge"), ("operating_age", "operatingAge"), ("spare_parts", "spare"), ("sheet_mpi", "sheetMpi"), ("age_category", "ageCategory"), ("condition_text", "condition"), ("condition_category", "conditionCategory"), ("follow_up_points", "points"),
         ("has_fo_history", "actionFO"), ("top_acr", "top"), ("systems", "systems"),
     ]),
     (ForcedOutage, "fo", [
@@ -47,6 +47,11 @@ _TABLES = [
         ("status", "status"), ("work_order", "wo"), ("work_order_status", "woStatus"), ("sr_type", "type"),
         _dates("reported_at", "date"), ("systems", "systems"),
     ]),
+    (WorkOrder, "wo", [
+        ("kks", "kks"), ("plant", "plant"), ("unit", "unit"), ("wo_number", "id"), ("description", "desc"),
+        ("work_type", "type"), ("status", "status"), _dates("reported_at", "date"), _dates("finished_at", "finish"),
+        ("sr_number", "sr"), ("systems", "systems"),
+    ]),
     (DataIssue, "issues", [
         ("kind", "kind"), ("kks", "kks"), ("plant", "plant"), ("unit", "unit"), ("note", "note"), ("systems", "systems"),
     ]),
@@ -56,6 +61,15 @@ _TABLES = [(model, key, [c if len(c) == 4 else (*c, _same, _same) for c in cols]
 
 def save(session: Session, dataset: dict, snapshot_date: date, upload_id: int | None = None) -> Snapshot:
     """Store a parsed dataset as the snapshot for its date, replacing any existing one."""
+    # Datasets parsed before LIST WO and column U existed (such as the bundled seed) lack these fields.
+    dataset.setdefault("wo", [])
+    for row in dataset["unitRows"]:
+        row.setdefault("operatingAge", "")
+        row.setdefault("spare", "")
+        row.setdefault("sheetMpi", None)
+        row.setdefault("ageCategory", "")
+        row.setdefault("condition", "")
+        row.setdefault("conditionCategory", "")
     session.execute(delete(Snapshot).where(Snapshot.snapshot_date == snapshot_date))
     snapshot = Snapshot(
         snapshot_date=snapshot_date, upload_id=upload_id, acr_cutoff=dataset["cutoff"], acr_size=dataset["size"],
@@ -73,7 +87,7 @@ def save(session: Session, dataset: dict, snapshot_date: date, upload_id: int | 
 
 
 def counts(dataset: dict) -> dict:
-    return {key: len(dataset[key]) for _, key, _ in _TABLES}
+    return {key: len(dataset.get(key, [])) for _, key, _ in _TABLES}
 
 
 def latest(session: Session) -> Snapshot | None:
@@ -106,17 +120,20 @@ def payload(session: Session, snapshot: Snapshot) -> dict:
     grouped = {}
     for snapshot_date, kks, wellness in history_rows:
         grouped.setdefault(snapshot_date.isoformat(), []).append({"kks": kks, "summaryWell": wellness})
+    mpi_cutoff, mpi_size, top_mpi = workbook.mpi_top(data["unitRows"])
     return {
         "snapshot": snapshot.snapshot_date.isoformat(),
         "maximo": data["maximo"],
         "unitRows": data["unitRows"],
-        "priority": workbook.priority(data["unitRows"]),
+        "priority": workbook.priority(data["unitRows"], data["maximo"], snapshot.snapshot_date.isoformat(), data["wo"]),
         "fo": data["fo"],
         "sr": data["sr"],
+        "wo": data["wo"],
         "issues": data["issues"],
         "cutoff": snapshot.acr_cutoff,
         "size": snapshot.acr_size,
         "topCount": snapshot.top_count,
+        "mpiCutoff": mpi_cutoff, "mpiSize": mpi_size, "topMpiCount": top_mpi,
         "observedMonths": snapshot.observed_months,
         "history": workbook.history(grouped.items()),
     }

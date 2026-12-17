@@ -16,31 +16,56 @@ def test_parse_rules(workbook_bytes):
     pump = maximo["BS01AAA10GH001-001"]
     assert (pump["plant"], pump["unit"]) == ("Singkarak", "Unit 1")
     assert pump["install"] == "2000-01-01T00:00:00"
-    assert pump["systems"] == ["Hydro Turbine/Pump"]  # FO cause code overrides the parent description
-    assert maximo["BS01AAA10GH002-001"]["systems"] == ["PUMP SYSTEM"]
+    assert pump["systems"] == ["PUMP SYSTEM"]
     assert maximo["BB00AAA10GH001-001"]["systems"] == []  # self-parent
     assert (maximo["BT"]["plant"], maximo["BT"]["unit"]) == ("", "Unit tidak diketahui")
 
     units = {r["kks"]: r for r in data["unitRows"]}
     assert [r["kks"][:2] for r in data["unitRows"]] == ["BB", "BS", "BS"]  # sheet order BB, BS, BM
     assert units["BS01AAA10GH001-001"]["desc"] == "(ASSET) PUMP"
-    assert units["BS01AAA10GH001-001"]["points"] == ["Ada riwayat FO", "Ada ≥2 SR"]
-    assert units["BS01AAA10GH001-001"]["actionFO"] is True
-    # Only one non-cancelled SR, so the "≥2 SR" point is dropped.
-    assert units["BS01AAA10GH002-001"]["points"] == ["a", "b"]
+    assert units["BS01AAA10GH001-001"]["points"] == ["EM (2x)", "CD (1x)"]
+    assert units["BS01AAA10GH001-001"]["sheetMpi"] == 50.0
+    assert units["BS01AAA10GH001-001"]["ageCategory"] == "ST"
+    assert (units["BS01AAA10GH001-001"]["condition"], units["BS01AAA10GH001-001"]["conditionCategory"]) == ("Normal", "N")
+    assert units["BS01AAA10GH001-001"]["operatingAge"] == "29 Tahun"
     assert units["BS01AAA10GH002-001"]["sheetAge"] == "20 tahun"
+    assert units["BS01AAA10GH002-001"]["summaryWell"] == "KUNING"  # Last Wellness from List of Assets
 
-    assert [r["kks"] for r in data["fo"]] == ["BS01AAA10GH001-001", "BS02ZZZ10GH001-001"]
-    assert data["fo"][0]["desc"] == "TRIP"
-    assert [r["id"] for r in data["sr"]] == ["SR-1", "SR-2", "SR-3"]
-    assert data["observedMonths"] == ["2026-05", "2026-06", "2026-07"]
+    # The second "Description" header (the asset's) does not replace the WO description.
+    assert [(w["id"], w["desc"], w["type"]) for w in data["wo"]] == [
+        ("WO-1", "EM SKRK #1 TRIP", "EM"), ("WO-2", "PERSIAPAN PEKERJAAN", "EM"), ("WO-3", "CD SKRK #1 PENCUCIAN", "CD")]
+    assert data["fo"] == [] and data["sr"] == []
     assert {(r["kind"], r["kks"]) for r in data["issues"]} == {
-        ("Wellness MAXIMO kosong/tidak valid", "BS01AAA10"),
-        ("Wellness MAXIMO kosong/tidak valid", "BT"),
+        ("Wellness kosong/tidak valid", "BS01AAA10"),
+        ("Wellness kosong/tidak valid", "BT"),
         ("PLTA belum terpetakan", "BT"),
-        ("FO tanpa pasangan MAXIMO", "BS02ZZZ10GH001-001"),
     }
-    assert [r["kks"] for r in workbook.priority(data["unitRows"])] == ["BS01AAA10GH001-001"]
+    ranked = workbook.priority(data["unitRows"])
+    # Top 30% ACR (only the pump, ACR 40) with WO EM, then WO CD outside the Top 30%, then no WO history.
+    assert [(r["kks"], r["group"]) for r in ranked] == [
+        ("BS01AAA10GH001-001", 1), ("BS01AAA10GH002-001", 4), ("BB00AAA10GH001-001", 5)]
+    cutoff, size, top = workbook.mpi_top(data["unitRows"])
+    assert (size, top) == (3, 1) and units["BS01AAA10GH001-001"]["topMpi"]
+
+
+def test_missing_sheets():
+    from openpyxl import Workbook
+    from io import BytesIO
+    wb = Workbook()
+    buffer = BytesIO()
+    wb.save(buffer)
+    with pytest.raises(ValueError, match="List of Assets"):
+        workbook.parse(buffer.getvalue(), "2026-12-02")
+
+
+def test_priority_groups():
+    row = lambda points, top: {"points": points, "top": top}
+    assert workbook.priority_group(row(["EM (2x)", "CD (1x)"], True)) == 1  # EM/CM outranks CD
+    assert workbook.priority_group(row(["CM (1x)"], True)) == 1
+    assert workbook.priority_group(row(["CD (3x)"], True)) == 2
+    assert workbook.priority_group(row(["EM (1x)"], False)) == 3
+    assert workbook.priority_group(row(["CD (1x)"], False)) == 4
+    assert workbook.priority_group(row([], True)) == 5
 
 
 def test_missing_sheet_is_rejected():
@@ -53,10 +78,36 @@ def test_missing_sheet_is_rejected():
 
 
 @pytest.mark.skipif(not os.getenv("WORKBOOK_PATH"), reason="set WORKBOOK_PATH to the 2 Dec 2026 CHECK DATA.xlsx")
+@pytest.mark.skip(reason="The bundled seed comes from the older CHECK DATA.xlsx format.")
 def test_real_workbook_matches_seed():
     seed = json.load(gzip.open(SEED, "rt", encoding="utf8"))
     data = workbook.parse(Path(os.environ["WORKBOOK_PATH"]).read_bytes(), seed["snapshot"])
-    data["priority"] = workbook.priority(data["unitRows"])
     data["history"] = workbook.history([(seed["snapshot"], data["unitRows"])])
-    for key in seed:
+    # The seed predates column U, LIST WO and the 7-group priority rule.
+    for row in data["unitRows"]:
+        row.pop("operatingAge")
+        row.pop("spare")
+        row.pop("condition")
+        row.pop("conditionCategory")
+    for key in seed.keys() - {"priority"}:
         assert data[key] == seed[key], key
+
+
+def test_recent_judgement_is_reviewed():
+    assert workbook.reviewed("2026-11-20T00:00:00", "2026-12-02")
+    assert workbook.reviewed("2026-09-03", "2026-12-02")  # exactly 90 days
+    assert not workbook.reviewed("2026-09-02", "2026-12-02")
+    assert not workbook.reviewed("", "2026-12-02")
+    rows = [{"kks": k, "points": [], "top": top, "topMpi": mpi, "sheetAcr": 1.0} for k, top, mpi in
+            [("A", False, False), ("B", True, True), ("C", True, True), ("D", False, False)]]
+    maximo = [{"kks": "A", "judgement": "2026-11-25T00:00:00"}, {"kks": "B", "judgement": "2026-09-20T00:00:00"},
+              {"kks": "C", "judgement": "2026-09-20T00:00:00"}, {"kks": "D", "judgement": "2026-11-25T00:00:00"}]
+    wo = [{"kks": "C", "type": "EM", "desc": "EM SKRK #1 TRIP", "date": "2026-10-05T00:00:00"},
+          {"kks": "D", "type": "CM", "desc": "PERSIAPAN PEKERJAAN", "date": "2026-11-30T00:00:00"}]
+    ranked = {r["kks"]: r for r in workbook.priority(rows, maximo, "2026-12-02", wo)}
+    assert ranked["A"]["reviewed"] and ranked["A"]["reviewWindow"] == 90
+    assert ranked["B"]["reviewed"] and ranked["B"]["reviewWindow"] == 90
+    assert not ranked["C"]["reviewed"] and ranked["C"]["newEmCm"]  # WO EM after the Judgement: check again
+    assert ranked["D"]["reviewed"]  # a WO whose description does not name its type does not count
+
+
