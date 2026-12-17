@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import select, text
 
-from .conftest import TEST_DB, build_workbook, to_xls
+from .conftest import TEST_DB, build_workbook, maximo_export, to_xls
 
 pytestmark = pytest.mark.skipif(not TEST_DB, reason="set TEST_DATABASE_URL to an empty PostgreSQL database")
 
@@ -165,6 +165,25 @@ def test_xls_upload(app):
     assert response.status_code == 200, response.text
     assert response.json()["summary"] == {"maximo": 5, "unitRows": 3, "fo": 0, "sr": 0, "wo": 3, "issues": 3}
     assert original(uploader, response.json()["id"]).startswith(b"\xd0\xcf\x11\xe0")
+
+
+def test_maximo_export_updates_wellness(app):
+    uploader, viewer = login(app, "upl"), login(app, "view")
+    assert upload(uploader, day="2026-12-02").status_code == 200
+    export = maximo_export({"BS01AAA10GH002-001": {"Last Wellness": "MERAH", "Tanggal Judgement": "12/10/26"}})
+    response = upload(uploader, content=export, day="2026-12-10", name="01076167.xls")
+    assert response.status_code == 200, response.text
+    summary = response.json()["summary"]
+    assert (summary["source"], summary["baseSnapshotDate"], summary["unitRows"], summary["wo"]) == ("assets", "2026-12-03", 3, 3)
+
+    data = viewer.get("/api/dashboard").json()
+    assert data["snapshot"] == "2026-12-10"
+    valve = next(r for r in data["unitRows"] if r["kks"] == "BS01AAA10GH002-001")
+    assert valve["summaryWell"] == "MERAH" and valve["sheetAcr"] == 10.0
+    assert data["history"][-2]["states"]["BS01AAA10GH002-001"] == "KUNING"  # earlier snapshot unchanged
+
+    too_early = upload(uploader, content=export, day="2020-01-01", name="01076167.xls")
+    assert too_early.status_code == 422 and "Belum ada snapshot" in too_early.json()["detail"]
 
 
 def test_exports(app):

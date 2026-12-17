@@ -2,6 +2,7 @@
 import re
 from collections import Counter, defaultdict
 from datetime import date, datetime
+from html.parser import HTMLParser
 from io import BytesIO
 
 import openpyxl
@@ -22,7 +23,33 @@ def text(value):
     return re.sub(r"\s+", " ", str(value).replace("\xa0", " ")).strip()
 
 
+# MAXIMO's HTML export writes dates as text, US style: "5/20/25", "1/1/97" or "5/20/25 10:32 AM".
+US_DATE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)?)?", re.I)
+
+
+def _text_date(value):
+    found = US_DATE.fullmatch(text(value))
+    if not found:
+        try:
+            return datetime.fromisoformat(text(value))
+        except ValueError:
+            return None
+    month, day, year, hour, minute, second, half = found.groups()
+    year = int(year)
+    if year < 100:  # two-digit year: the latest century that is not in the future
+        year += 2000 if 2000 + year <= date.today().year + 1 else 1900
+    hour = int(hour or 0)
+    if half:
+        hour = hour % 12 + (12 if half.upper() == "PM" else 0)
+    try:
+        return datetime(year, int(month), int(day), hour, int(minute or 0), int(second or 0))
+    except ValueError:
+        return None
+
+
 def iso(value):
+    if isinstance(value, str):
+        value = _text_date(value)
     if isinstance(value, datetime):
         return value.isoformat(timespec="seconds")
     if isinstance(value, date):
@@ -117,23 +144,67 @@ class _XlsBook:
         return _XlsSheet(self.book.sheet_by_name(name), self.book.datemode)
 
 
+class _TableParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows, self.row, self.cell = [], None, None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.row = []
+        elif tag in ("td", "th") and self.row is not None:
+            self.cell = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self.cell is not None:
+            self.row.append(text("".join(self.cell)) or None)
+            self.cell = None
+        elif tag == "tr" and self.row is not None:
+            self.rows.append(tuple(self.row))
+            self.row = None
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+
+
+class _RowsSheet:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def iter_rows(self, min_row=1, values_only=True):
+        yield from self.rows[min_row - 1:]
+
+
+class _HtmlBook:
+    """An HTML table saved with an .xls name, as MAXIMO exports it: one sheet, every value as text."""
+
+    def __init__(self, content):
+        markup = content.decode("utf-8", errors="replace")
+        name = re.search(r"<x:Name>(.*?)</x:Name>", markup, re.S | re.I)
+        parser = _TableParser()
+        parser.feed(markup)
+        self.sheetnames = [text(name.group(1)) if name else "Sheet1"]
+        self.sheet = _RowsSheet(parser.rows)
+
+    def __getitem__(self, name):
+        return self.sheet
+
+
 XLS_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # Excel 97-2003 (OLE2); .xlsx files are zip archives
 
 
 def open_workbook(content):
     if content.startswith(XLS_SIGNATURE):
         return _XlsBook(content)
+    head = content[:4096].lower()
+    if b"<html" in head or b"<table" in head:
+        return _HtmlBook(content)
     return openpyxl.load_workbook(BytesIO(content), read_only=True, data_only=True)
 
 
-def parse(content, snapshot):
-    """Database for Dashboard Asset Wellness (.xlsx or .xls): sheets BB, BS, BM, List of Assets and List of Work Orders."""
-    wb = open_workbook(content)
-    missing = [name for name in [*UNIT_SHEETS, ASSETS_SHEET, WO_SHEET] if name not in wb.sheetnames]
-    if missing:
-        raise ValueError("Sheet tidak ditemukan: " + ", ".join(missing))
-
-    raw_assets = list(rows(wb[ASSETS_SHEET], 1))
+def _maximo(raw_assets):
+    """List of Assets rows as dashboard assets; KKS must be unique."""
     desc_by_kks = {text(r.get("Asset")).upper(): text(r.get("Description")) for r in raw_assets}
     maximo = []
     for r in raw_assets:
@@ -153,10 +224,75 @@ def parse(content, snapshot):
             "parent": parent,
             "systems": [strip_bracket(desc_by_kks[parent])] if parent != kks and parent in desc_by_kks else [],
         })
-    by_kks = {r["kks"]: r for r in maximo}
     duplicates = sorted(k for k, n in Counter(r["kks"] for r in maximo).items() if n > 1)
     if duplicates:
         raise ValueError(f"KKS duplikat di {ASSETS_SHEET}: " + ", ".join(duplicates[:10]))
+    return maximo
+
+
+def _link(maximo, unit_rows, wo):
+    """Fields of unit rows and WOs that come from the List of Assets, and the MAXIMO data checks."""
+    by_kks = {r["kks"]: r for r in maximo}
+    for r in unit_rows:
+        official = by_kks.get(r["kks"])
+        r["summaryWell"] = r["wellness"] = (official["wellness"] if official and official["wellness"] in VALID
+                                            else r["sheetWell"])
+        r["systems"] = official["systems"] if official else []
+    for w in wo:
+        w["systems"] = by_kks[w["kks"]]["systems"] if w["kks"] in by_kks else []
+    issues = []
+    for r in maximo:
+        if r["wellness"] not in VALID:
+            note = "Last Wellness kosong" if not r["wellness"] else f"Last Wellness tidak valid: {r['wellness']}"
+            issues.append(issue("Wellness kosong/tidak valid", r, note))
+        if not r["plant"]:
+            issues.append(issue("PLTA belum terpetakan", r, "Kode unit tidak dikenali"))
+    return issues
+
+
+def _assets_sheet(wb):
+    """The sheet holding a List of Assets: by name, or a single sheet with its columns (a MAXIMO export)."""
+    if ASSETS_SHEET in wb.sheetnames:
+        return wb[ASSETS_SHEET]
+    if len(wb.sheetnames) == 1:
+        header = {text(h) for h in next(wb[wb.sheetnames[0]].iter_rows(values_only=True), ())}
+        if {"Asset", "Last Wellness"} <= header:
+            return wb[wb.sheetnames[0]]
+    return None
+
+
+def read(content, snapshot):
+    """("full", dataset) for the Database for Dashboard Asset Wellness workbook, or ("assets", maximo rows) for a
+    List of Assets on its own, such as MAXIMO's export after an Engineering Judgement meeting."""
+    wb = open_workbook(content)
+    missing = [name for name in [*UNIT_SHEETS, ASSETS_SHEET, WO_SHEET] if name not in wb.sheetnames]
+    if not missing:
+        return "full", _parse(wb, snapshot)
+    sheet = _assets_sheet(wb)
+    if sheet is not None and not set(UNIT_SHEETS) & set(wb.sheetnames):
+        return "assets", _maximo(list(rows(sheet, 1)))
+    raise ValueError("Sheet tidak ditemukan: " + ", ".join(missing) + ". Unggah workbook Database for Dashboard "
+                     "Asset Wellness lengkap, atau ekspor List of Assets dari MAXIMO.")
+
+
+def parse(content, snapshot):
+    """Database for Dashboard Asset Wellness (.xlsx or .xls): sheets BB, BS, BM, List of Assets and List of Work Orders."""
+    kind, dataset = read(content, snapshot)
+    if kind != "full":
+        raise ValueError("Sheet tidak ditemukan: " + ", ".join([*UNIT_SHEETS, WO_SHEET]))
+    return dataset
+
+
+def with_assets(base, maximo):
+    """A snapshot from a new List of Assets, keeping the unit sheets and work orders of `base`."""
+    unit_rows = [dict(r) for r in base["unitRows"]]
+    wo = [dict(w) for w in base["wo"]]
+    issues = _link(maximo, unit_rows, wo)
+    return {**base, "maximo": maximo, "unitRows": unit_rows, "wo": wo, "fo": [], "sr": [], "issues": issues}
+
+
+def _parse(wb, snapshot):
+    maximo = _maximo(list(rows(wb[ASSETS_SHEET], 1)))
 
     wo = []
     for r in rows(wb[WO_SHEET], 1):
@@ -169,39 +305,30 @@ def parse(content, snapshot):
             "kks": kks, "plant": plant, "unit": unit, "id": number_, "desc": text(r.get("Description")),
             "type": text(r.get("Work Type")).upper(), "status": text(r.get("Status")).upper(),
             "date": iso(r.get("WO Report Date")), "finish": iso(r.get("Actual Finish")),
-            "sr": text(r.get("Nomor SR")), "systems": by_kks[kks]["systems"] if kks in by_kks else [],
+            "sr": text(r.get("Nomor SR")), "systems": [],
         })
 
     unit_rows = []
     for name in UNIT_SHEETS:
         for kks, row in unit_sheet_rows(wb[name]):
-            official = by_kks.get(kks)
             plant, unit = location(kks)
             points = [p for p in (text(x) for x in text(row[13]).split(",")) if p]
             sheet_well = text(row[9]).upper()
-            summary = official["wellness"] if official and official["wellness"] in VALID else sheet_well
             unit_rows.append({
                 "kks": kks, "plant": plant, "unit": unit, "desc": text(row[2]),
-                "sheetWell": sheet_well, "summaryWell": summary, "wellness": summary,
+                "sheetWell": sheet_well, "summaryWell": sheet_well, "wellness": sheet_well,
                 "sheetAcr": number(row[10]), "sheetMpi": number(row[11]), "sheetAge": text(row[5]),
                 "ageCategory": text(row[6]).upper(), "operatingAge": text(row[14]), "spare": text(row[8]), "points": points,
                 "condition": text(row[3]), "conditionCategory": text(row[4]).upper(),
                 "actionFO": bool(wo_kinds(points) & set(NON_TACTICAL)),
-                "top": False, "systems": official["systems"] if official else [],
+                "top": False, "systems": [],
             })
+    issues = _link(maximo, unit_rows, wo)
 
     scores = sorted(r["sheetAcr"] for r in unit_rows if r["sheetAcr"] is not None)
     cutoff = percentile(scores, 0.7)
     for r in unit_rows:
         r["top"] = cutoff is not None and r["sheetAcr"] is not None and r["sheetAcr"] >= cutoff
-
-    issues = []
-    for r in maximo:
-        if r["wellness"] not in VALID:
-            note = "Last Wellness kosong" if not r["wellness"] else f"Last Wellness tidak valid: {r['wellness']}"
-            issues.append(issue("Wellness kosong/tidak valid", r, note))
-        if not r["plant"]:
-            issues.append(issue("PLTA belum terpetakan", r, "Kode unit tidak dikenali"))
 
     # This workbook has no OEE (FO) or SR sheet.
     return {

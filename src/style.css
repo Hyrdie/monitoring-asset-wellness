@@ -195,3 +195,5 @@ a.pill {text-decoration:none}
 .age-actions input {font-size:.9rem; padding:7px 9px; border:1px solid var(--border); border-radius:6px}
 .age-actions label.age-select {flex:0 0 190px}
 .age-actions select {font-size:.9rem; padding:7px 9px; border:1px solid var(--border); border-radius:6px; background:var(--paper)}
+.upload-kinds {font-size:.85rem; color:var(--muted); margin:4px 0 4px 18px}
+.upload-kinds li {margin:2px 0}

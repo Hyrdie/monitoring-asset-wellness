@@ -125,14 +125,29 @@ def complete_upload(upload_id: int, request: Request, db: Session = Depends(get_
     upload.sha256 = hashlib.sha256(content).hexdigest()
     if len(content) > settings.max_upload_bytes:
         raise _fail(db, request, upload, f"Ukuran file melebihi {_max_mb()} MB.")
+    snapshot_date = upload.snapshot_date
     try:
-        dataset = workbook.parse(content, upload.snapshot_date.isoformat())
+        kind, parsed = workbook.read(content, snapshot_date.isoformat())
     except Exception as exc:  # openpyxl and xlrd raise many types for malformed files
         message = str(exc) if isinstance(exc, ValueError) else "Workbook tidak dapat dibaca."
         raise _fail(db, request, upload, message) from exc
-    step(f"parsed {snapshots.counts(dataset)}")
+    extra = {}
+    if kind == "full":
+        dataset = parsed
+    else:
+        # A List of Assets on its own updates the MAXIMO data of the latest snapshot up to this date.
+        base = db.scalar(select(Snapshot).where(Snapshot.snapshot_date <= snapshot_date)
+                         .order_by(Snapshot.snapshot_date.desc()).limit(1))
+        if base is None:
+            raise _fail(db, request, upload, "Belum ada snapshot pada atau sebelum tanggal ini. Unggah workbook "
+                                             "Database for Dashboard Asset Wellness lengkap terlebih dahulu.")
+        dataset = workbook.with_assets({
+            **snapshots.datasets(db, base), "snapshot": snapshot_date.isoformat(), "cutoff": base.acr_cutoff,
+            "size": base.acr_size, "topCount": base.top_count, "observedMonths": base.observed_months,
+        }, parsed)
+        extra = {"source": "assets", "baseSnapshotDate": base.snapshot_date.isoformat()}
+    step(f"parsed {kind} {snapshots.counts(dataset)}")
 
-    snapshot_date = upload.snapshot_date
     replaced = db.scalar(select(Snapshot.upload_id).where(Snapshot.snapshot_date == snapshot_date))
     try:
         snapshots.save(db, dataset, snapshot_date, upload.id)
@@ -141,7 +156,7 @@ def complete_upload(upload_id: int, request: Request, db: Session = Depends(get_
         raise _fail(db, request, upload, "Data workbook gagal disimpan ke database.") from exc
     step("saved snapshot")
     upload.status = UploadStatus.succeeded
-    upload.summary = snapshots.counts(dataset)
+    upload.summary = {**snapshots.counts(dataset), **extra}
     upload.finished_at = datetime.now(timezone.utc)
     audit.record(db, request, "upload.succeeded", target_type="upload", target_id=upload.id, details={
         "filename": upload.filename, "snapshotDate": snapshot_date.isoformat(), "counts": upload.summary,

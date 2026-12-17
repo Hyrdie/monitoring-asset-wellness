@@ -46,6 +46,11 @@ function Pager({offset, total, onChange}) {
     <button disabled={offset + PAGE_SIZE >= total} onClick={() => onChange(offset + PAGE_SIZE)}>Berikutnya</button></div>;
 }
 
+// A List of Assets on its own (MAXIMO export) keeps the unit sheets and WOs of an earlier snapshot.
+const summaryText = summary => summary.source === 'assets'
+  ? `Pembaruan List of Assets: ${summary.maximo} aset master · data unit & WO dari snapshot ${day(summary.baseSnapshotDate)}`
+  : `${summary.unitRows} aset unit · ${summary.maximo} aset master · ${summary.wo ?? 0} WO`;
+
 const statusPill = {succeeded: ['green', 'Berhasil'], failed: ['red', 'Gagal'], processing: ['yellow', 'Diproses']};
 
 function Uploads({onExpired, onUploaded}) {
@@ -87,8 +92,7 @@ function Uploads({onExpired, onUploaded}) {
     }, setFormError);
     setBusy(false); setProgress('');
     if (result) {
-      const counts = result.summary;
-      setMessage(`Snapshot ${day(result.snapshotDate)} tersimpan: ${counts.unitRows} aset unit, ${counts.maximo} aset master, ${counts.wo ?? 0} WO.`);
+      setMessage(`Snapshot ${day(result.snapshotDate)} tersimpan. ${summaryText(result.summary)}.`);
       form.reset();
       onUploaded();
     }
@@ -104,7 +108,12 @@ function Uploads({onExpired, onUploaded}) {
   }, setError)}>Unduh file</button>;
   return <>
     <section className="panel"><div className="panel-head"><div><h2>Unggah workbook</h2>
-      <p>Format Database for Dashboard Asset Wellness (sheet BB, BS, BM, List of Assets, dan List of Work Orders). File .xlsx atau .xls{maxMb ? `, maksimal ${maxMb} MB` : ''}. Mengunggah tanggal yang sudah ada akan menggantikan snapshot tersebut.</p></div></div>
+      <p>Dua jenis file bisa diunggah di sini:</p>
+      <ul className="upload-kinds">
+        <li><strong>Workbook Database for Dashboard Asset Wellness</strong> (sheet BB, BS, BM, List of Assets, dan List of Work Orders): memperbarui semua data.</li>
+        <li><strong>Ekspor List of Assets dari MAXIMO</strong> (satu sheet), misalnya setelah Meeting Engineering Judgement: memperbarui status wellness dan data MAXIMO. Data unit dan WO memakai snapshot terakhir sebelum tanggal yang dipilih.</li>
+      </ul>
+      <p>File .xlsx atau .xls{maxMb ? `, maksimal ${maxMb} MB` : ''}. Mengunggah tanggal yang sudah ada akan menggantikan snapshot tersebut.</p></div></div>
       <form className="admin-form" onSubmit={submit}>
         <label className="control">File workbook (.xlsx/.xls{maxMb ? `, maks. ${maxMb} MB` : ''})<input type="file" name="file" accept=".xlsx,.xls" required/></label>
         <label className="control">Tanggal snapshot<input type="date" name="snapshot_date" defaultValue={today()} max={today()} required/></label>
@@ -124,7 +133,7 @@ function Uploads({onExpired, onUploaded}) {
         <td>{upload.filename}<br/><small>{bytes(upload.sizeBytes)}</small></td><td>{day(upload.snapshotDate)}</td>
         <td><span className={'pill ' + statusPill[upload.status][0]}>{statusPill[upload.status][1]}</span>
           {upload.live && <><br/><span className="pill neutral">Aktif</span></>}</td>
-        <td>{upload.error || (upload.summary ? `${upload.summary.unitRows} aset · ${upload.summary.maximo} aset master · ${upload.summary.wo ?? 0} WO` : '—')}</td>
+        <td>{upload.error || (upload.summary ? summaryText(upload.summary) : '—')}</td>
         <td className="actions">
           {upload.hasFile && upload.status !== 'processing' && originalFile(upload.id)}
           {upload.live && fileAction('Ekspor Excel', `/api/snapshots/${upload.snapshotDate}/export`)}

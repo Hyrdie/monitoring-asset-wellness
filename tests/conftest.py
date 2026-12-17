@@ -108,3 +108,24 @@ def to_xls(xlsx: bytes) -> bytes:
     buffer = BytesIO()
     target.save(buffer)
     return buffer.getvalue()
+
+
+def maximo_export(changes=None) -> bytes:
+    """A List of Assets as MAXIMO exports it: an HTML table named .xls, every value as text, US-style dates.
+    `changes` maps KKS to column updates."""
+    from html import escape
+
+    rows = [
+        maximo_row("BS01AAA10", "[SUBSYSTEM]\xa0PUMP\xa0SYSTEM", "BS01", "BS01"),
+        maximo_row("BS01AAA10GH001-001", "[ASSET] PUMP", "BS01AAA10", "BS01", "MERAH", install="1/1/00"),
+        maximo_row("BS01AAA10GH002-001", "[ASSET] VALVE", "BS01AAA10", "BS01", "KUNING"),
+        maximo_row("BB00AAA10GH001-001", "[ASSET] PANEL", "BB00AAA10GH001-001", "BB00", "HIJAU", install="1/1/97"),
+    ]
+    for row in rows:
+        for column, value in (changes or {}).get(row[1], {}).items():
+            row[MAXIMO_HEADER.index(column)] = value
+    cells = lambda values: "".join(f"<td x:str>\n{escape(str(v))}\n</td>" for v in values)
+    body = "".join(f"<tr>{cells(r)}</tr>" for r in [MAXIMO_HEADER, *rows])
+    return ("\n\t<html xmlns:x='urn:schemas-microsoft-com:office:excel'><head><!--[if gte mso 9]><xml><x:ExcelWorkbook>"
+            "<x:ExcelWorksheets><x:ExcelWorksheet><x:Name>List of Assets</x:Name></x:ExcelWorksheet></x:ExcelWorksheets>"
+            f"</x:ExcelWorkbook></xml><![endif]--></head><body><table>{body}</table></body></html>").encode()

@@ -2,7 +2,7 @@ import pytest
 
 from backend import workbook
 
-from .conftest import build_workbook, to_xls
+from .conftest import build_workbook, maximo_export, to_xls
 
 
 
@@ -118,3 +118,41 @@ def test_quality_issues():
 def test_xls_reads_like_xlsx():
     xlsx = build_workbook()
     assert workbook.parse(to_xls(xlsx), "2026-12-02") == workbook.parse(xlsx, "2026-12-02")
+
+
+def test_maximo_html_export_is_a_list_of_assets():
+    kind, maximo = workbook.read(maximo_export({"BS01AAA10GH002-001": {
+        "Last Wellness": "merah", "Tanggal Judgement": "12/5/26", "Last ACR": "28.4"}}), "2026-12-17")
+    assert kind == "assets" and len(maximo) == 4
+    valve = next(m for m in maximo if m["kks"] == "BS01AAA10GH002-001")
+    assert (valve["wellness"], valve["judgement"], valve["maxAcr"], valve["systems"]) == (
+        "MERAH", "2026-12-05T00:00:00", 28.4, ["PUMP SYSTEM"])
+    assert [m["install"][:4] for m in maximo if m["install"]] == ["2000", "1997"]
+
+
+def test_text_dates():
+    assert workbook.iso("5/20/25 1:39 PM") == "2025-05-20T13:39:00"
+    assert workbook.iso("12/31/2026") == "2026-12-31T00:00:00"
+    assert workbook.iso("1/1/76") == "1976-01-01T00:00:00"
+    assert workbook.iso("2026-10-05") == "2026-10-05T00:00:00"
+    assert workbook.iso("13/45/26") == workbook.iso("bukan tanggal") == ""
+
+
+def test_with_assets_keeps_unit_sheets_and_work_orders():
+    base = workbook.parse(build_workbook(), "2026-12-02")
+    _, maximo = workbook.read(maximo_export({"BS01AAA10GH002-001": {"Last Wellness": "MERAH"}}), "2026-12-17")
+    data = workbook.with_assets({**base, "snapshot": "2026-12-17"}, maximo)
+    assert [r["kks"] for r in data["unitRows"]] == [r["kks"] for r in base["unitRows"]] and data["wo"] == base["wo"]
+    valve = next(r for r in data["unitRows"] if r["kks"] == "BS01AAA10GH002-001")
+    assert valve["summaryWell"] == "MERAH" and valve["sheetAcr"] == 10.0  # sheet values stay
+    assert next(r for r in base["unitRows"] if r["kks"] == valve["kks"])["summaryWell"] == "KUNING"  # base untouched
+
+
+def test_unrelated_workbook_is_rejected():
+    from io import BytesIO
+    from openpyxl import Workbook
+    wb, buffer = Workbook(), BytesIO()
+    wb.active.append(["Nama", "Nilai"])
+    wb.save(buffer)
+    with pytest.raises(ValueError, match="ekspor List of Assets dari MAXIMO"):
+        workbook.read(buffer.getvalue(), "2026-12-02")
