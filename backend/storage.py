@@ -1,4 +1,5 @@
-"""Uploaded file storage: Supabase Storage when USE_SUPABASE_STORAGE is on, otherwise a local directory."""
+"""Uploaded file storage: Supabase Storage when USE_SUPABASE_STORAGE is on, otherwise a local directory.
+With Supabase the browser sends and fetches files directly through signed URLs, bypassing Vercel's 4.5 MB body limit."""
 from pathlib import Path
 from urllib.parse import quote
 
@@ -81,3 +82,30 @@ def get(path: str) -> bytes:
     if response.status_code != 200:
         raise _storage_error("mengambil", response)
     return response.content
+
+
+def _signed(action: str, endpoint: str, path: str, body: dict, key: str) -> str:
+    base_url, secret_key, bucket = _storage_config()
+    try:
+        response = httpx.post(f"{base_url}/storage/v1/object/{endpoint}/{quote(bucket, safe='')}/{quote(path, safe='/')}",
+                              headers=_headers(secret_key), json=body, timeout=30)
+    except httpx.HTTPError as exc:
+        raise StorageError("Tidak dapat terhubung ke Supabase Storage.") from exc
+    if response.status_code != 200:
+        raise _storage_error(action, response)
+    return f"{base_url}/storage/v1{response.json()[key]}"
+
+
+def signed_upload_url(path: str) -> str | None:
+    """URL the browser can PUT the file to (valid for 2 hours), or None for local storage."""
+    if not settings.use_supabase_storage:
+        return None
+    return _signed("menyiapkan unggahan", "upload/sign", path, {}, "url")
+
+
+def signed_download_url(path: str, filename: str, expires_in: int = 60) -> str | None:
+    """Short-lived URL that downloads the file under its original name, or None for local storage."""
+    if not settings.use_supabase_storage:
+        return None
+    url = _signed("menyiapkan unduhan", "sign", path, {"expiresIn": expires_in}, "signedURL")
+    return f"{url}&download={quote(filename)}"

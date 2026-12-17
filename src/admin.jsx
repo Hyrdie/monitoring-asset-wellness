@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {ApiError, download, request} from './api.js';
+import {ApiError, download, request, sendFile} from './api.js';
 
 export const adminPages = {
   uploads: {label: 'Unggah Data', icon: '⇪', roles: ['admin', 'uploader'],
@@ -9,6 +9,7 @@ export const adminPages = {
 };
 
 const PAGE_SIZE = 50;
+const megabytes = bytes => (bytes / 1024 / 1024).toLocaleString('id-ID', {maximumFractionDigits: 1}) + ' MB';
 const roles = [['admin', 'Admin'], ['uploader', 'Uploader'], ['viewer', 'Viewer']];
 const dateTime = new Intl.DateTimeFormat('id-ID', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta'});
 const dateOnly = new Intl.DateTimeFormat('id-ID', {dateStyle: 'medium', timeZone: 'UTC'});
@@ -55,6 +56,8 @@ function Uploads({onExpired, onUploaded}) {
   const [formError, setFormError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const maxMb = list?.maxUploadMb;
 
   const load = useCallback(() => call(() => request(`/api/uploads?limit=${PAGE_SIZE}&offset=${offset}`), setError)
     .then(result => result && setList(result)), [call, offset]);
@@ -63,9 +66,26 @@ function Uploads({onExpired, onUploaded}) {
   async function submit(event) {
     event.preventDefault();
     const form = event.currentTarget;
-    setBusy(true); setMessage('');
-    const result = await call(() => request('/api/uploads', {method: 'POST', form: new FormData(form)}), setFormError);
-    setBusy(false);
+    const file = form.elements.file.files[0];
+    if (!/\.xlsx?$/i.test(file.name)) return setFormError('File harus berformat .xlsx atau .xls.');
+    if (maxMb && file.size > maxMb * 1024 * 1024) {
+      return setFormError(`Ukuran file ${megabytes(file.size)} melebihi batas ${maxMb} MB.`);
+    }
+    setBusy(true); setMessage(''); setFormError('');
+    const result = await call(async () => {
+      setProgress('Menyiapkan unggahan…');
+      const {upload, uploadUrl} = await request('/api/uploads', {method: 'POST', body: {
+        filename: file.name, sizeBytes: file.size, contentType: file.type, snapshotDate: form.elements.snapshot_date.value}});
+      try {
+        await sendFile(uploadUrl, file, share => setProgress(`Mengirim file… ${Math.round(share * 100)}%`));
+      } catch (err) {
+        await request(`/api/uploads/${upload.id}/abort`, {method: 'POST', body: {error: err.message}}).catch(() => {});
+        throw err;
+      }
+      setProgress('Memproses workbook…');
+      return request(`/api/uploads/${upload.id}/complete`, {method: 'POST'});
+    }, setFormError);
+    setBusy(false); setProgress('');
     if (result) {
       const counts = result.summary;
       setMessage(`Snapshot ${day(result.snapshotDate)} tersimpan: ${counts.unitRows} aset unit, ${counts.maximo} aset master, ${counts.wo ?? 0} WO.`);
@@ -77,14 +97,20 @@ function Uploads({onExpired, onUploaded}) {
   }
 
   const fileAction = (label, path) => <button onClick={() => call(() => download(path), setError)}>{label}</button>;
+  const originalFile = id => <button onClick={() => call(async () => {
+    const link = document.createElement('a');
+    link.href = (await request(`/api/uploads/${id}/file`)).url;
+    link.click();
+  }, setError)}>Unduh file</button>;
   return <>
     <section className="panel"><div className="panel-head"><div><h2>Unggah workbook</h2>
-      <p>Format Database for Dashboard Asset Wellness (sheet BB, BS, BM, List of Assets, dan List of Work Orders). Mengunggah tanggal yang sudah ada akan menggantikan snapshot tersebut.</p></div></div>
+      <p>Format Database for Dashboard Asset Wellness (sheet BB, BS, BM, List of Assets, dan List of Work Orders). File .xlsx atau .xls{maxMb ? `, maksimal ${maxMb} MB` : ''}. Mengunggah tanggal yang sudah ada akan menggantikan snapshot tersebut.</p></div></div>
       <form className="admin-form" onSubmit={submit}>
-        <label className="control">File workbook<input type="file" name="file" accept=".xlsx" required/></label>
+        <label className="control">File workbook (.xlsx/.xls{maxMb ? `, maks. ${maxMb} MB` : ''})<input type="file" name="file" accept=".xlsx,.xls" required/></label>
         <label className="control">Tanggal snapshot<input type="date" name="snapshot_date" defaultValue={today()} max={today()} required/></label>
         <button className="primary" disabled={busy}>{busy ? 'Memproses…' : 'Unggah'}</button>
       </form>
+      {progress && <p role="status">{progress}</p>}
       {formError && <p className="form-error" role="alert">{formError}</p>}
       {message && <p className="form-success" role="status">{message}</p>}
     </section>
@@ -100,7 +126,7 @@ function Uploads({onExpired, onUploaded}) {
           {upload.live && <><br/><span className="pill neutral">Aktif</span></>}</td>
         <td>{upload.error || (upload.summary ? `${upload.summary.unitRows} aset · ${upload.summary.maximo} aset master · ${upload.summary.wo ?? 0} WO` : '—')}</td>
         <td className="actions">
-          {upload.hasFile && fileAction('Unduh file', `/api/uploads/${upload.id}/file`)}
+          {upload.hasFile && upload.status !== 'processing' && originalFile(upload.id)}
           {upload.live && fileAction('Ekspor Excel', `/api/snapshots/${upload.snapshotDate}/export`)}
         </td>
       </tr>)}</tbody></table></div>

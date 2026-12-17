@@ -27,7 +27,7 @@ class Settings:
     supabase_secret_key: str = os.getenv("SUPABASE_SECRET_KEY", "")
     supabase_storage_bucket: str = os.getenv("SUPABASE_STORAGE_BUCKET", "uploads")
     local_storage_dir: str = os.getenv("LOCAL_STORAGE_DIR", "storage/uploads")
-    max_upload_bytes: int = int(os.getenv("MAX_UPLOAD_MB", "4")) * 1024 * 1024
+    max_upload_bytes: int = int(os.getenv("MAX_UPLOAD_MB", "50")) * 1024 * 1024
 
 
 settings = Settings()

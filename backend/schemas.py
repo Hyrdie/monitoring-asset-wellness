@@ -1,4 +1,5 @@
 import re
+from datetime import date
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
@@ -123,3 +124,14 @@ class AgeConfirmationIn(BaseModel):
     category: str = Field(default="", max_length=16)  # category recorded in the data
     confirmed: str = Field(pattern="^(M|T|ST)$")       # category chosen by the user
     note: str = Field(default="", max_length=500)
+
+
+class UploadStart(Camel):
+    filename: str = Field(min_length=1, max_length=255)
+    size_bytes: int = Field(ge=1)
+    content_type: str = Field(default="", max_length=255)
+    snapshot_date: date
+
+
+class UploadAbort(Camel):
+    error: str = Field(default="", max_length=500)

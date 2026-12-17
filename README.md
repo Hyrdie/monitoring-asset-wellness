@@ -14,13 +14,11 @@ Every API action is written to `audit_logs`: logins (including failures), logout
 
 ## Data flow
 
-An uploader sends the Database for Dashboard Asset Wellness workbook with a snapshot date. The file is stored, parsed by `backend/workbook.py` and saved as a snapshot in normalized tables (`maximo_assets`, `unit_assets`, `work_orders`, `data_issues`). The latest snapshot date is what the dashboard shows, so a successful upload goes live immediately. Uploading a date that already exists replaces that snapshot. Wellness history is built from all snapshots up to the selected one.
-
-The parser reproduces the bundled 2 December 2026 snapshot exactly from the source workbook (SHA-256 ff1808fa601495969e396f1090d1acac7115d4b76f9163d8e3ff374928f9a31b). Verify after deployment: the summary shows 15 red, 46 yellow and 1,351 green (1,412 valid); the FO page shows 35 events before filtering.
+An uploader sends the Database for Dashboard Asset Wellness workbook (`.xlsx` or `.xls`) with a snapshot date in three steps: `POST /api/uploads` registers it and returns a signed Supabase Storage URL, the browser `PUT`s the file straight to that URL (so Vercel's 4.5 MB request limit does not apply), and `POST /api/uploads/{id}/complete` reads the stored file back. Without Supabase the URL points at the API itself. The file is then parsed by `backend/workbook.py` and saved as a snapshot in normalized tables (`maximo_assets`, `unit_assets`, `work_orders`, `data_issues`). The latest snapshot date is what the dashboard shows, so a successful upload goes live immediately. Uploading a date that already exists replaces that snapshot. Wellness history is built from all snapshots up to the selected one.
 
 ## Supabase setup
 
-1. Create a project. Under Storage, create a **private** bucket named `uploads`.
+1. Create a project. Under Storage, create a **private** bucket named `uploads`. If you restrict its allowed MIME types, include `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `application/vnd.ms-excel` and `application/octet-stream`.
 2. Connection strings (Project Settings → Database → Connect):
    - Vercel runtime: **transaction pooler**, port 6543, with `?sslmode=require`.
    - Migrations and CLI: **session pooler**, port 5432.
@@ -49,7 +47,7 @@ Then import the repository in Vercel (root directory with `package.json` and `ve
 
 Run `alembic upgrade head` against Supabase before deploying any change that adds a migration. Vercel does not run migrations.
 
-Uploads are limited to 4 MB (Vercel's request body limit is 4.5 MB). The sample workbook is 1 MB and is processed in about a second.
+Uploads are limited by `MAX_UPLOAD_MB` (default 50, Supabase Free's per-file limit). Downloads of the original file also go through a 60-second signed URL.
 
 ## Local development
 

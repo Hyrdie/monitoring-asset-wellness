@@ -88,3 +88,23 @@ def build_workbook(unit_rows=None) -> bytes:
 @pytest.fixture
 def workbook_bytes():
     return build_workbook()
+
+
+def to_xls(xlsx: bytes) -> bytes:
+    """The same workbook saved in the Excel 97-2003 (.xls) format."""
+    import xlwt
+    from openpyxl import load_workbook
+
+    source, target = load_workbook(BytesIO(xlsx)), xlwt.Workbook()
+    date_style = xlwt.easyxf(num_format_str="yyyy-mm-dd hh:mm")
+    for ws in source.worksheets:
+        sheet = target.add_sheet(ws.title)
+        for r, row in enumerate(ws.iter_rows(values_only=True)):
+            for c, value in enumerate(row):
+                if isinstance(value, datetime):
+                    sheet.write(r, c, value, date_style)
+                elif value is not None:
+                    sheet.write(r, c, value)
+    buffer = BytesIO()
+    target.save(buffer)
+    return buffer.getvalue()

@@ -5,6 +5,7 @@ from datetime import date, datetime
 from io import BytesIO
 
 import openpyxl
+import xlrd
 
 PLANTS = {"BB": "Batang Agam", "BS": "Singkarak", "BM": "Maninjau"}
 UNIT_SHEETS = ["BB", "BS", "BM"]
@@ -89,9 +90,45 @@ def wo_kinds(points):
     return {m for p in points for m in re.findall(r"\b(EM|CM|CD)\b", p.upper())}
 
 
+class _XlsSheet:
+    """The part of openpyxl's worksheet API the parser uses, over an xlrd (.xls) sheet."""
+
+    def __init__(self, sheet, datemode):
+        self.sheet, self.datemode = sheet, datemode
+
+    def _value(self, cell):
+        if cell.ctype == xlrd.XL_CELL_DATE:
+            return xlrd.xldate_as_datetime(cell.value, self.datemode)
+        if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
+            return None
+        return bool(cell.value) if cell.ctype == xlrd.XL_CELL_BOOLEAN else cell.value
+
+    def iter_rows(self, min_row=1, values_only=True):
+        for r in range(min_row - 1, self.sheet.nrows):
+            yield tuple(self._value(cell) for cell in self.sheet.row(r))
+
+
+class _XlsBook:
+    def __init__(self, content):
+        self.book = xlrd.open_workbook(file_contents=content, on_demand=True)
+        self.sheetnames = self.book.sheet_names()
+
+    def __getitem__(self, name):
+        return _XlsSheet(self.book.sheet_by_name(name), self.book.datemode)
+
+
+XLS_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # Excel 97-2003 (OLE2); .xlsx files are zip archives
+
+
+def open_workbook(content):
+    if content.startswith(XLS_SIGNATURE):
+        return _XlsBook(content)
+    return openpyxl.load_workbook(BytesIO(content), read_only=True, data_only=True)
+
+
 def parse(content, snapshot):
-    """Database for Dashboard Asset Wellness: sheets BB, BS, BM, List of Assets and List of Work Orders."""
-    wb = openpyxl.load_workbook(BytesIO(content), read_only=True, data_only=True)
+    """Database for Dashboard Asset Wellness (.xlsx or .xls): sheets BB, BS, BM, List of Assets and List of Work Orders."""
+    wb = open_workbook(content)
     missing = [name for name in [*UNIT_SHEETS, ASSETS_SHEET, WO_SHEET] if name not in wb.sheetnames]
     if missing:
         raise ValueError("Sheet tidak ditemukan: " + ", ".join(missing))

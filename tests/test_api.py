@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import select, text
 
-from .conftest import TEST_DB, build_workbook
+from .conftest import TEST_DB, build_workbook, to_xls
 
 pytestmark = pytest.mark.skipif(not TEST_DB, reason="set TEST_DATABASE_URL to an empty PostgreSQL database")
 
@@ -48,9 +48,25 @@ def actions(username=None):
         return db.scalars(query).all()
 
 
-def upload(client, content=None, day="2026-12-02"):
-    return client.post("/api/uploads", data={"snapshot_date": day},
-                       files={"file": ("CHECK DATA.xlsx", content or build_workbook(), "application/octet-stream")})
+def start(client, content, day="2026-12-02", name="Database for Dashboard Asset Wellness.xlsx"):
+    return client.post("/api/uploads", json={"filename": name, "sizeBytes": len(content),
+                                             "contentType": "application/octet-stream", "snapshotDate": day})
+
+
+def upload(client, content=None, day="2026-12-02", name="Database for Dashboard Asset Wellness.xlsx"):
+    """Start, send the file to the returned URL (the API itself without Supabase), then complete."""
+    content = content or build_workbook()
+    started = start(client, content, day, name)
+    if started.status_code != 201:
+        return started
+    sent = client.put(started.json()["uploadUrl"], content=content)
+    assert sent.status_code == 204, sent.text
+    return client.post(f"/api/uploads/{started.json()['upload']['id']}/complete")
+
+
+def original(client, upload_id):
+    url = client.get(f"/api/uploads/{upload_id}/file").json()["url"]
+    return client.get(url).content
 
 
 def test_login_failures_are_audited(app):
@@ -81,7 +97,7 @@ def test_upload_goes_live_and_is_recorded(app):
     assert viewer.get("/api/dashboard").status_code == 404
 
     response = upload(uploader)
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     assert response.json()["summary"] == {"maximo": 5, "unitRows": 3, "fo": 0, "sr": 0, "wo": 3, "issues": 3}
 
     data = viewer.get("/api/dashboard").json()
@@ -89,16 +105,15 @@ def test_upload_goes_live_and_is_recorded(app):
     assert data["history"][0]["states"]["BS01AAA10GH001-001"] == "MERAH"
 
     # Re-uploading the same date replaces the snapshot; a later date becomes the live one.
-    assert upload(uploader).status_code == 201
-    assert upload(uploader, day="2026-12-03").status_code == 201
+    assert upload(uploader).status_code == 200
+    assert upload(uploader, day="2026-12-03").status_code == 200
     data = viewer.get("/api/dashboard").json()
     assert data["snapshot"] == "2026-12-03" and [h["date"] for h in data["history"]] == ["2026-12-02", "2026-12-03"]
 
     history = uploader.get("/api/uploads").json()
     assert history["total"] == 3
-    assert [u["live"] for u in history["items"]] == [True, True, False]
-    file = uploader.get(f"/api/uploads/{history['items'][0]['id']}/file")
-    assert file.status_code == 200 and file.content[:2] == b"PK"
+    assert [u["live"] for u in history["items"]] == [True, True, False] and history["maxUploadMb"] == 50
+    assert original(uploader, history["items"][0]["id"])[:2] == b"PK"
     assert {"upload.succeeded", "upload.list", "upload.download"} <= set(actions("upl"))
 
 
@@ -109,8 +124,32 @@ def test_bad_upload_is_recorded_as_failed(app):
     latest = uploader.get("/api/uploads").json()["items"][0]
     assert latest["status"] == "failed" and latest["error"]
     assert "upload.failed" in actions("upl")
-    assert uploader.post("/api/uploads", data={"snapshot_date": "2026-12-02"},
-                         files={"file": ("data.csv", b"x", "text/csv")}).status_code == 400
+    assert start(uploader, b"x", name="data.csv").status_code == 400
+    assert start(uploader, b"x" * (50 * 1024 * 1024 + 1)).status_code == 413
+
+
+def test_upload_steps_are_guarded(app):
+    uploader, admin = login(app, "upl"), login(app, "admin")
+    started = start(uploader, b"x").json()
+    upload_id = started["upload"]["id"]
+    assert started["upload"]["status"] == "processing" and started["uploadUrl"] == f"/api/uploads/{upload_id}/content"
+    assert uploader.get(f"/api/uploads/{upload_id}/file").status_code == 404  # no file until it is processed
+    # Completing before the file arrives fails the upload instead of leaving it processing.
+    assert uploader.post(f"/api/uploads/{upload_id}/complete").status_code == 422
+    assert uploader.post(f"/api/uploads/{upload_id}/complete").status_code == 409
+
+    other = start(admin, b"x").json()["upload"]["id"]
+    assert uploader.put(f"/api/uploads/{other}/content", content=b"x").status_code == 404  # someone else's upload
+    aborted = admin.post(f"/api/uploads/{other}/abort", json={"error": "Koneksi terputus"})
+    assert aborted.json()["status"] == "failed" and aborted.json()["error"] == "Koneksi terputus"
+
+
+def test_xls_upload(app):
+    uploader = login(app, "upl")
+    response = upload(uploader, content=to_xls(build_workbook()), name="Database for Dashboard Asset Wellness.xls")
+    assert response.status_code == 200, response.text
+    assert response.json()["summary"] == {"maximo": 5, "unitRows": 3, "fo": 0, "sr": 0, "wo": 3, "issues": 3}
+    assert original(uploader, response.json()["id"]).startswith(b"\xd0\xcf\x11\xe0")
 
 
 def test_exports(app):

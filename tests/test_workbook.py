@@ -2,6 +2,8 @@ import pytest
 
 from backend import workbook
 
+from .conftest import build_workbook, to_xls
+
 
 
 def test_parse_rules(workbook_bytes):
@@ -111,3 +113,8 @@ def test_quality_issues():
     kinds = [f["kind"] for f in workbook.quality_issues([asset], [unit, {**unit, "kks": "B"}], "2026-12-02")]
     assert kinds == ["Last Wellness kosong/tidak valid", "Install Date kosong/tidak valid", "Status operasi kosong",
                      "Tanggal Judgement kosong/tidak valid", "KKS tidak ditemukan"]
+
+
+def test_xls_reads_like_xlsx():
+    xlsx = build_workbook()
+    assert workbook.parse(to_xls(xlsx), "2026-12-02") == workbook.parse(xlsx, "2026-12-02")
