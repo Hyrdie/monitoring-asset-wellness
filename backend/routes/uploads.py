@@ -1,10 +1,12 @@
 import hashlib
+import logging
 import secrets
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -17,6 +19,9 @@ from ..security import uploader
 from .dashboard import download
 
 router = APIRouter(prefix="/api/uploads")
+log = logging.getLogger(__name__)
+# A serverless function killed at its time limit cannot mark its upload as failed.
+STALE_AFTER = timedelta(minutes=10)
 
 
 def _out(upload: Upload, live_ids: set[int]) -> dict:
@@ -109,10 +114,13 @@ def abort_upload(upload_id: int, body: UploadAbort, request: Request, db: Sessio
 def complete_upload(upload_id: int, request: Request, db: Session = Depends(get_db), user: User = Depends(uploader)):
     """Step 3: read the stored file, parse it and publish the snapshot."""
     upload = _pending(db, upload_id, user)
+    started = time.monotonic()
+    step = lambda name: log.warning("upload %s: %s after %.1fs", upload_id, name, time.monotonic() - started)
     try:
         content = storage.get(upload.storage_path)
     except storage.StorageError as exc:
         raise _fail(db, request, upload, str(exc)) from exc
+    step(f"downloaded {len(content)} bytes")
     upload.size_bytes = len(content)
     upload.sha256 = hashlib.sha256(content).hexdigest()
     if len(content) > settings.max_upload_bytes:
@@ -122,6 +130,7 @@ def complete_upload(upload_id: int, request: Request, db: Session = Depends(get_
     except Exception as exc:  # openpyxl and xlrd raise many types for malformed files
         message = str(exc) if isinstance(exc, ValueError) else "Workbook tidak dapat dibaca."
         raise _fail(db, request, upload, message) from exc
+    step(f"parsed {snapshots.counts(dataset)}")
 
     snapshot_date = upload.snapshot_date
     replaced = db.scalar(select(Snapshot.upload_id).where(Snapshot.snapshot_date == snapshot_date))
@@ -130,6 +139,7 @@ def complete_upload(upload_id: int, request: Request, db: Session = Depends(get_
     except SQLAlchemyError as exc:
         db.rollback()
         raise _fail(db, request, upload, "Data workbook gagal disimpan ke database.") from exc
+    step("saved snapshot")
     upload.status = UploadStatus.succeeded
     upload.summary = snapshots.counts(dataset)
     upload.finished_at = datetime.now(timezone.utc)
@@ -138,6 +148,7 @@ def complete_upload(upload_id: int, request: Request, db: Session = Depends(get_
         "replacedUploadId": replaced,
     })
     db.commit()
+    step("committed")
     return _out(upload, {upload.id})
 
 
@@ -145,6 +156,10 @@ def complete_upload(upload_id: int, request: Request, db: Session = Depends(get_
 def list_uploads(request: Request, limit: int = 50, offset: int = 0, db: Session = Depends(get_db),
                  user: User = Depends(uploader)):
     limit = max(1, min(limit, 200))
+    db.execute(update(Upload).where(Upload.status == UploadStatus.processing,
+                                    Upload.created_at < datetime.now(timezone.utc) - STALE_AFTER)
+               .values(status=UploadStatus.failed, finished_at=func.now(),
+                       error="Proses terhenti karena melebihi batas waktu server. Silakan unggah ulang."))
     uploads = db.scalars(select(Upload).order_by(Upload.created_at.desc(), Upload.id.desc()).limit(limit).offset(offset)).all()
     live_ids = set(db.scalars(select(Snapshot.upload_id).where(Snapshot.upload_id.is_not(None))))
     total = db.scalar(select(func.count(Upload.id)))

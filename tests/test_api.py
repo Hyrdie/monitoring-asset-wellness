@@ -125,6 +125,10 @@ def test_bad_upload_is_recorded_as_failed(app):
     assert latest["status"] == "failed" and latest["error"]
     assert "upload.failed" in actions("upl")
     assert start(uploader, b"x", name="data.csv").status_code == 400
+    stale = uploader.post("/api/uploads", data={"snapshot_date": "2026-12-02"}, files={"file": ("a.xlsx", b"PK", "x")})
+    assert stale.status_code == 400 and "Muat ulang" in stale.json()["detail"]
+    invalid = uploader.post("/api/uploads", json={"filename": "a.xlsx", "sizeBytes": 0, "snapshotDate": "2026-12-02"})
+    assert invalid.status_code == 422 and "input" not in invalid.json()["detail"][0]
     assert start(uploader, b"x" * (50 * 1024 * 1024 + 1)).status_code == 413
 
 
@@ -142,6 +146,17 @@ def test_upload_steps_are_guarded(app):
     assert uploader.put(f"/api/uploads/{other}/content", content=b"x").status_code == 404  # someone else's upload
     aborted = admin.post(f"/api/uploads/{other}/abort", json={"error": "Koneksi terputus"})
     assert aborted.json()["status"] == "failed" and aborted.json()["error"] == "Koneksi terputus"
+
+
+def test_stuck_upload_is_marked_failed(app):
+    from backend.db import SessionLocal
+    uploader = login(app, "upl")
+    upload_id = start(uploader, b"x").json()["upload"]["id"]
+    with SessionLocal() as db:
+        db.execute(text("UPDATE uploads SET created_at = now() - interval '11 minutes' WHERE id = :id"), {"id": upload_id})
+        db.commit()
+    stuck = next(u for u in uploader.get("/api/uploads").json()["items"] if u["id"] == upload_id)
+    assert stuck["status"] == "failed" and "batas waktu" in stuck["error"]
 
 
 def test_xls_upload(app):

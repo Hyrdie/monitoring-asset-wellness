@@ -21,6 +21,7 @@ An uploader sends the Database for Dashboard Asset Wellness workbook (`.xlsx` or
 1. Create a project. Under Storage, create a **private** bucket named `uploads`. If you restrict its allowed MIME types, include `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `application/vnd.ms-excel` and `application/octet-stream`.
 2. Connection strings (Project Settings → Database → Connect):
    - Vercel runtime: **transaction pooler**, port 6543, with `?sslmode=require`.
+4. Keep Vercel functions in the same region as the database: `vercel.json` pins them to `syd1` because the project is in `ap-southeast-2` (Sydney). Change both together.
    - Migrations and CLI: **session pooler**, port 5432.
 3. The migration enables row-level security on every table with no policies, so the public anon key cannot read anything through Supabase's Data API. The app connects as the table owner and is not affected.
 
