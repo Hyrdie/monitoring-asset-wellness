@@ -4,11 +4,12 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit, exports, report, snapshots
 from ..db import get_db
-from ..models import User
+from ..models import AgeConfirmation, User
 from ..schemas import TableExport, WellnessChanges, WellnessReport
 from ..security import any_user
 
@@ -37,10 +38,18 @@ def dashboard(request: Request, date: date | None = None, db: Session = Depends(
     return Response(body, media_type="application/json", headers=NO_STORE)
 
 
+def _confirmed_ages(db: Session) -> dict[str, str]:
+    """Age category from each KKS's latest confirmation, as Detail Aset shows it."""
+    rows = db.execute(select(AgeConfirmation.kks, AgeConfirmation.confirmed_category, AgeConfirmation.category,
+                             AgeConfirmation.decision).order_by(AgeConfirmation.created_at, AgeConfirmation.id))
+    latest = {kks: confirmed or (category if decision == "sesuai" else "") for kks, confirmed, category, decision in rows}
+    return {kks: category for kks, category in latest.items() if category}
+
+
 @router.get("/snapshots/{snapshot_date}/export")
 def export_snapshot(snapshot_date: date, request: Request, db: Session = Depends(get_db), user: User = Depends(any_user)):
     snapshot = _snapshot(db, snapshot_date)
-    content = exports.snapshot_xlsx(snapshots.payload(db, snapshot))
+    content = exports.snapshot_xlsx(snapshots.payload(db, snapshot), _confirmed_ages(db))
     audit.record(db, request, "snapshot.export", target_type="snapshot", target_id=snapshot_date, details={"format": "xlsx"})
     db.commit()
     return download(content, f"asset-wellness-{snapshot_date}.xlsx", exports.XLSX)

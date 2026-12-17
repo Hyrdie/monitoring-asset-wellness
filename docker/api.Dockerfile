@@ -9,7 +9,6 @@ RUN pip install --no-cache-dir -r requirements.txt uvicorn==0.34.3
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY backend ./backend
-COPY seed ./seed
 
 RUN useradd --system app && mkdir -p /data/uploads && chown app /data/uploads
 USER app

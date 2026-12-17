@@ -1,10 +1,13 @@
 import csv
 import io
 import re
+from datetime import date, timedelta
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
+
+from . import workbook
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _FORMULA = re.compile(r"^[=+\-@\t\r]")
@@ -55,53 +58,74 @@ def table_xlsx(title: str, headers: list[str], rows: list[list[str]]) -> bytes:
     return _save(wb)
 
 
-_SNAPSHOT_SHEETS = [
-    ("Aset", "maximo", [
-        ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"), ("Last Wellness", "wellness"),
-        ("Status operasi", "operation"), ("Last ACR", "maxAcr"), ("Last MPI", "mpi"), ("Tanggal Judgement", "judgement"),
-        ("Install Date", "install"), ("Rekomendasi Program", "program"), ("Last WO", "lastWO"),
-        ("WO Eng. Judgement", "judgementWO"), ("Status WO Eng. Judgement", "judgementWOStatus"), ("Parent", "parent"),
-        ("Sistem", "systems"),
-    ]),
-    ("Unit", "unitRows", [
-        ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"),
-        ("Last Wellness", "summaryWell"), ("ACR", "sheetAcr"), ("Umur KK Asset Wellness", "sheetAge"), ("Umur Operasi", "operatingAge"), ("Ketersediaan Spare Part", "spare"), ("Tindak lanjut", "points"),
-        ("Riwayat FO", "actionFO"), ("Top 30% ACR", "top"), ("Sistem", "systems"),
-    ]),
-    ("Prioritas", "priority", [
-        ("Kategori", "group"), ("KKS", "kks"), ("PLTA", "plant"), ("Unit", "unit"), ("Deskripsi", "desc"), ("Last Wellness", "wellness"),
-        ("ACR", "sheetAcr"), ("Top 30% ACR", "top"), ("Tindak lanjut", "points"),
-        ("Umur Operasi", "operatingAge"), ("Last Engineering Judgement", "judgement"),
-        ("Sudah ditinjau (Judgement < 1 bulan)", "reviewed"),
-    ]),
-    ("FO", "fo", [
-        ("Mulai", "start"), ("Berakhir", "end"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Sistem", "system"),
-        ("Uraian FO", "desc"), ("Losses (MWh)", "mwh"), ("Action plan", "action"),
-    ]),
-    ("SR & WO", "sr", [
-        ("No. SR", "id"), ("Reported Date", "date"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Uraian", "desc"),
-        ("Jenis", "type"), ("Status SR", "status"), ("WO", "wo"), ("Status WO", "woStatus"),
-    ]),
-    ("WO", "wo", [
-        ("No. WO", "id"), ("Tanggal lapor", "date"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Uraian", "desc"),
-        ("Tipe", "type"), ("Status", "status"), ("Selesai", "finish"), ("No. SR", "sr"),
-    ]),
-    ("Kualitas Data", "issues", [
-        ("Temuan", "kind"), ("PLTA", "plant"), ("Unit", "unit"), ("KKS", "kks"), ("Catatan", "note"),
-    ]),
-]
+AGE_CATEGORIES = {"M": "Muda", "T": "Tua", "ST": "Sangat Tua"}
 
 
-def snapshot_xlsx(payload: dict) -> bytes:
+def _yes(value):
+    return "Ya" if value else "Tidak"
+
+
+def _plus_days(value, days):
+    return (date.fromisoformat(value[:10]) + timedelta(days=days)).isoformat()
+
+
+def snapshot_xlsx(payload: dict, confirmed_ages: dict[str, str] | None = None) -> bytes:
+    """Full snapshot workbook, following the dashboard's current rules."""
+    confirmed_ages = confirmed_ages or {}
+    snapshot = payload["snapshot"]
+    maximo = {m["kks"]: m for m in payload["maximo"]}
     wb = Workbook()
     info = wb.active
     info.title = "Info"
-    info.append(["Snapshot", payload["snapshot"]])
-    info.append(["Batas ACR Top 30%", payload["cutoff"]])
-    info.append(["Aset dengan ACR", payload["size"]])
-    info.append(["Aset Top 30%", payload["topCount"]])
-    for title, key, columns in _SNAPSHOT_SHEETS:
-        rows = ([("Ya" if row[field] else "Tidak") if isinstance(row[field], bool) else row[field]
-                 for _, field in columns] for row in payload[key])
-        _add_sheet(wb, title, [label for label, _ in columns], rows)
+    for row in [
+        ["Snapshot", snapshot], ["Batas Top 30% ACR", payload["cutoff"]], ["Aset dengan ACR", payload["size"]],
+        ["Aset Top 30% ACR", payload["topCount"]], ["Batas Top 10% MPI", payload.get("mpiCutoff")],
+        ["Aset dengan MPI", payload.get("mpiSize")], ["Aset Top 10% MPI", payload.get("topMpiCount")],
+        ["Masa tinjau ulang (hari)", workbook.REVIEWED_DAYS],
+    ]:
+        info.append(row)
+    info.column_dimensions["A"].width = 26
+
+    def wellness(row):
+        return maximo.get(row["kks"], {}).get("wellness") or row.get("summaryWell", "")
+
+    def age_category(row):
+        confirmed = confirmed_ages.get(row["kks"])
+        return (AGE_CATEGORIES.get(confirmed, confirmed) + " (dikonfirmasi)") if confirmed else AGE_CATEGORIES.get(row["ageCategory"], row["ageCategory"])
+
+    _add_sheet(wb, "Aset", ["KKS", "PLTA", "Unit", "Deskripsi", "Last Wellness", "Status operasi", "Last ACR", "Last MPI",
+                            "Tanggal Judgement", "Install Date", "Rekomendasi Program", "Last WO", "WO Eng. Judgement",
+                            "Status WO Eng. Judgement", "Parent"],
+               ([m["kks"], m["plant"], m["unit"], m["desc"], m["wellness"], m["operation"], m["maxAcr"], m["mpi"],
+                 m["judgement"], m["install"], m["program"], m["lastWO"], m["judgementWO"], m["judgementWOStatus"],
+                 m["parent"]] for m in payload["maximo"]))
+    _add_sheet(wb, "Unit", ["KKS", "PLTA", "Unit", "Deskripsi", "Kondisi Terkini", "Kategori Kondisi", "Last Wellness",
+                            "ACR", "Top 30% ACR", "MPI", "Top 10% MPI", "Umur", "Kategori Umur", "Umur Operasi",
+                            "Ketersediaan Spare Part", "Tindak Lanjut"],
+               ([r["kks"], r["plant"], r["unit"], r["desc"], r.get("condition", ""), r.get("conditionCategory", ""),
+                 wellness(r), r["sheetAcr"], _yes(r["top"]), r.get("sheetMpi"), _yes(r.get("topMpi")), r["sheetAge"],
+                 age_category(r), r.get("operatingAge", ""), r.get("spare", ""), r["points"]] for r in payload["unitRows"]))
+    _add_sheet(wb, "Prioritas", ["Kategori", "Keterangan Kategori", "KKS", "PLTA", "Unit", "Deskripsi", "Last Wellness",
+                                 "ACR", "Top 30% ACR", "MPI", "Top 10% MPI", "Jumlah WO", "Tindak Lanjut", "Umur Operasi",
+                                 "Last Engineering Judgement", f"Sudah ditinjau (Judgement ≤{workbook.REVIEWED_DAYS} hari)",
+                                 "Jadwal tinjau ulang"],
+               ([r["group"], workbook.PRIORITY_GROUPS[r["group"] - 1], r["kks"], r["plant"], r["unit"], r["desc"],
+                 wellness(r), r["sheetAcr"], _yes(r["top"]), r.get("sheetMpi"), _yes(r.get("topMpi")),
+                 workbook.wo_count(r["points"]), r["points"], r.get("operatingAge", ""), r["judgement"],
+                 _yes(r["reviewed"]), _plus_days(r["judgement"], r["reviewWindow"]) if r["reviewed"] else ""]
+                for r in payload["priority"]))
+    _add_sheet(wb, "WO", ["No. WO", "Tanggal lapor", "PLTA", "Unit", "KKS", "Uraian", "Tipe", "Dihitung sebagai",
+                          "Status", "Selesai", "No. SR"],
+               ([w["id"], w["date"], w["plant"], w["unit"], w["kks"], w["desc"], w["type"], workbook.wo_kind(w),
+                 w["status"], w["finish"], w["sr"]] for w in payload.get("wo", [])))
+    _add_sheet(wb, "Usia Judgement", ["KKS", "PLTA", "Unit", "Deskripsi", "Last Wellness", "Tanggal Judgement",
+                                      "Usia (hari)", "Kelompok usia"],
+               ([r["kks"], m.get("plant", r["plant"]), m.get("unit", r["unit"]), m.get("desc") or r["desc"], wellness(r),
+                 m.get("judgement", ""), workbook.judgement_age(m.get("judgement"), snapshot),
+                 workbook.judgement_bucket(m.get("judgement"), snapshot)]
+                for r in payload["unitRows"] for m in [maximo.get(r["kks"], {})]))
+    _add_sheet(wb, "Kualitas Data", ["Temuan", "PLTA", "Unit", "KKS", "Catatan", "Install Date",
+                                     "Usia dari Install Date (tahun)"],
+               ([f["kind"], f["plant"], f["unit"], f["kks"], f["note"], f.get("install", ""), f["maxAge"]]
+                for f in workbook.quality_issues(payload["maximo"], payload["unitRows"], snapshot)))
     return _save(wb)

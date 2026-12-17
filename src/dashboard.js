@@ -47,7 +47,7 @@ const empty = (message = 'Tidak ada hasil untuk filter ini.') => `<p class="empt
 let data, maximo, sheet, foByKey, srByKey, woByKey, issues;
 let page = 'summary';
 let asset = '';
-const filters = {plant:'', unit:'', search:'', from:'', to:'', top:'', mpi:'', wo:'', wellness:''};
+const filters = {plant:'', unit:'', search:'', from:'', to:'', top:'', mpi:'', wo:'', wellness:'', sort:''};
 // Prioritas Tinjauan filters, read from the Tindak Lanjut points.
 const historyFilters = [
   ['wellness', 'Status Wellness', [['MERAH', 'Merah'], ['KUNING', 'Kuning'], ['HIJAU', 'Hijau']]],
@@ -55,12 +55,25 @@ const historyFilters = [
   ['mpi', 'Top 10% MPI', [['top', 'Top 10% MPI'], ['no', 'Bukan Top 10%']]],
   ['wo', 'Riwayat WO', [['nt', 'Ada WO EM/CM'], ['cd', 'Ada WO CD'], ['none', 'Tanpa riwayat WO']]],
 ];
+// Order inside each priority group. Default: criticality (ACR); the others look at technical condition.
+const prioritySorts = [['', 'ACR tertinggi (default)', 'ACR terbesar'], ['mpi', 'MPI tertinggi', 'MPI terbesar'],
+  ['wo', 'Jumlah WO terbanyak', 'jumlah WO terbanyak']];
+// Tindak Lanjut points such as "EM (2x)"; a point without a count is one WO.
+const woCount = row => (row.points || []).reduce((sum, point) => {
+  const match = /^\s*(?:EM|CM|CD)\b(?:.*?\((\d+)\s*x\))?/i.exec(point);
+  return sum + (match ? Number(match[1] || 1) : 0);
+}, 0);
+const sortValue = value => value == null ? -Infinity : value;
+function sortPriority(rows) {
+  if (!filters.sort) return rows;
+  const key = filters.sort === 'mpi' ? row => sortValue(row.sheetMpi) : woCount;
+  return [...rows].sort((a, b) => a.group - b.group || key(b) - key(a) || sortValue(b.sheetAcr) - sortValue(a.sheetAcr) || a.kks.localeCompare(b.kks));
+}
 function historyKinds(row) {
   const points = (row.points || []).map(point => point.toUpperCase());
   const wo = points.join(' ');
   return {nt: /\b(?:EM|CM)\b/.test(wo), cd: /\bCD\b/.test(wo)};
 }
-// Engineering Judgement updated less than a month before the data date: treated as already checked.
 // An Engineering Judgement within 90 days of the data date counts as already reviewed. A WO EM/CM reported after
 // the Judgement brings the asset back to the review list.
 const reviewedDays = 90;
@@ -259,6 +272,7 @@ function renderFilters() {
     ${selection('plant', 'PLTA', plants)}
     ${selection('unit', 'Unit', units)}
     <label class="search">KKS<input type="search" id="search" data-filter="search" value="${e(filters.search)}" placeholder="Cari KKS atau deskripsi"></label>
+    <label>Urutkan per kategori<select data-filter="sort">${selectOptions(prioritySorts.map(([value, label]) => [value, label]), filters.sort)}</select></label>
     <button type="button" id="reset">Reset filter</button>
   </div>`;
     return;
@@ -344,10 +358,10 @@ async function reportAssets(keys, states) {
     return {plant:unit.plant, kks, desc:official?.desc || unit.desc || '', condition:unit.condition || '',
       conditionCategory:unit.conditionCategory || '', age:unit.operatingAge || '', ageCategory:confirmed || unit.ageCategory || '',
       ageConfirmed:Boolean(confirmed), plan:changed ? '' : official?.program || '', spare:unit.spare || '', wellness:last || '',
-      acr:unit.sheetAcr ?? null, mpi:unit.sheetMpi ?? null};
+      acr:unit.sheetAcr ?? null, mpi:unit.sheetMpi ?? null, judgement:official?.judgement ? day(official.judgement) : ''};
   });
 }
-async function exportReport(format, periods, keys, states, subtitle) {
+async function exportReport(format, {periods, keys, states, subtitle}) {
   const status = document.getElementById('report-export-status');
   if (status) status.textContent = 'Menyiapkan file…';
   try {
@@ -361,8 +375,8 @@ async function exportReport(format, periods, keys, states, subtitle) {
   }
 }
 const reportButtons = build => `<span class="report-buttons">
-  <button type="button" ${act(() => { const r = build(); exportReport('pptx', r.periods, r.keys, r.states, r.subtitle); })}>Unduh PPTX</button>
-  <button type="button" ${act(() => { const r = build(); exportReport('xlsx', r.periods, r.keys, r.states, r.subtitle); })}>Unduh Excel</button>
+  <button type="button" ${act(() => exportReport('pptx', build()))}>Unduh PPTX</button>
+  <button type="button" ${act(() => exportReport('xlsx', build()))}>Unduh Excel</button>
   <small id="report-export-status" role="status"></small></span>`;
 // Word table of the assets whose status changed: No., Kode Aset, Kondisi Terkini (blank), Tindak Lanjut (Rekomendasi Program).
 // Deskripsi and Tindak Lanjut come from the data of date B; a dummy date B uses the latest actual data.
@@ -480,7 +494,8 @@ function calendar(min, max) {
 
 function activeFilterText() {
   const active = page === 'priority'
-    ? [...historyFilters.map(([id, , options]) => options.find(([value]) => value === filters[id])?.[1]), filters.plant, filters.unit, filters.search.trim()]
+    ? [...historyFilters.map(([id, , options]) => options.find(([value]) => value === filters[id])?.[1]), filters.plant, filters.unit, filters.search.trim(),
+      filters.sort && 'Urutan ' + prioritySorts.find(([value]) => value === filters.sort)[2]]
     : [filters.plant, filters.unit, filters.search.trim()];
   return 'Filter aktif · ' + (active.filter(Boolean).join(' / ') || 'Semua data');
 }
@@ -556,7 +571,7 @@ function summary() {
 
 function priority() {
   const candidates = data.priority.filter(row => match(row) && matchHistory(row));
-  const rows = candidates.filter(row => !isReviewed(row));
+  const rows = sortPriority(candidates.filter(row => !isReviewed(row)));
   const reviewedRows = candidates.filter(isReviewed);
   const returned = candidates.filter(row => { const age = judgementAge(row.kks); return age != null && age <= reviewWindow(row.kks) && newEmCm(row.kks); }).length;
   const shown = drill.group ? rows.filter(row => row.group === drill.group) : rows;
@@ -577,7 +592,7 @@ function priority() {
       : empty('Tidak ada aset yang dianggap sudah ditinjau.'),
       `Dikeluarkan dari daftar karena Engineering Judgement ≤${reviewedDays} hari sebelum ${day(data.snapshot)}. Ditinjau ulang ${reviewedDays} hari setelah Judgement terakhir, atau lebih cepat bila ada WO EM/CM setelah Judgement.`
       + (returned ? ` · ${n(returned)} aset kembali ke daftar karena WO EM/CM baru.` : ''))
-    + `<p class="notice">Riwayat WO EM/CM dan CD dibaca dari Tindak Lanjut; satu kejadian sudah memenuhi kriteria. Di tiap kategori aset diurutkan dari ACR terbesar. Aset yang dianggap sudah ditinjau dipindahkan ke bagian Sudah Ditinjau.</p>`;
+    + `<p class="notice">Riwayat WO EM/CM dan CD dibaca dari Tindak Lanjut; satu kejadian sudah memenuhi kriteria. Di tiap kategori aset diurutkan dari ${prioritySorts.find(([value]) => value === filters.sort)[2]}${filters.sort ? ', lalu ACR terbesar' : ''}. Aset yang dianggap sudah ditinjau dipindahkan ke bagian Sudah Ditinjau.</p>`;
 }
 
 const foHeaders = ['Mulai', 'Berakhir', 'PLTA / Unit', 'KKS', 'Sistem', 'Uraian FO', 'Losses (MWh)', 'Action plan', 'Peringatan'];
@@ -681,7 +696,7 @@ const matrixCaution = kks => {
 };
 
 const judgementBuckets = [
-  ['≤30 hari', 'Dianggap sudah ditinjau', 'green'], ['31–90 hari', '1–3 bulan', 'teal'], ['91–180 hari', '3–6 bulan', 'yellow'],
+  ['≤30 hari', 'Sudah ditinjau · <1 bulan', 'green'], ['31–90 hari', 'Sudah ditinjau · 1–3 bulan', 'teal'], ['91–180 hari', '3–6 bulan', 'yellow'],
   ['181–365 hari', '6–12 bulan', 'orange'], ['>1 tahun', 'Lebih dari 12 bulan', 'red'],
   ['Tanggal kosong/tidak valid', 'Perlu dilengkapi', ''], ['Tanggal setelah acuan', 'Setelah tanggal data', ''],
 ];
@@ -979,7 +994,7 @@ function updateFilter(control) {
   const id = control.dataset.filter;
   filters[id] = control.value;
   if (id === 'plant') filters.unit = '';
-  drill = {};
+  if (id !== 'sort') drill = {};
   pagesOfTables.clear();
   if (id === 'plant' || id === 'unit') renderFilters();
   if (page === 'detail' && asset && id === 'search') {

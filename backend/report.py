@@ -19,6 +19,7 @@ SERIES = {"HIJAU": ["00B050", "92D050"], "KUNING": ["FFC000", "FFFF00"], "MERAH"
 LINE = {"HIJAU": "70AD47", "KUNING": "E6C700", "MERAH": "E00000"}
 TITLE_COLOR = "1B5E78"
 PERCENT_LABEL = "PERCENT (%) OF TOTAL ASSET"
+COMPARISON_TITLE = "Perbandingan Asset Wellness"
 
 
 def _percentages(report):
@@ -149,7 +150,8 @@ UNCONFIRMED_FILL = "D9D9D9"  # age category not confirmed yet
 
 def _plant_sheets(wb, report):
     """One sheet per PLTA laid out like the BB/BM/BS sheets of the database (columns B to L), with the age category
-    as confirmed in the dashboard; unconfirmed categories are shaded light grey."""
+    as confirmed in the dashboard (unconfirmed categories shaded light grey), plus the last Engineering Judgement date
+    in M."""
     assets = getattr(report, "assets", None) or []
     if not assets:
         return
@@ -157,7 +159,7 @@ def _plant_sheets(wb, report):
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     head_fill = PatternFill("solid", fgColor="FFFF00")
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    widths = {"A": 3, "B": 29, "C": 59, "D": 15, "E": 9, "F": 12, "G": 9, "H": 34, "I": 21.5, "J": 12, "K": 9, "L": 9}
+    widths = {"A": 3, "B": 29, "C": 59, "D": 15, "E": 9, "F": 12, "G": 9, "H": 34, "I": 21.5, "J": 12, "K": 9, "L": 9, "M": 16}
     stamp = getattr(report, "downloadedAt", "") or ""
     for plant in PLANT_SHEETS:
         rows = [a for a in assets if a.plant == plant]
@@ -168,26 +170,26 @@ def _plant_sheets(wb, report):
         ws["C1"].font = Font(color="595959")
         for cell, text in [("B2", "KKS Number"), ("C2", "Deskripsi"), ("D2", "Kondisi Teknis"), ("F2", "Usia Operasi"),
                            ("H2", "Rencana Tindak Lanjut"), ("I2", "Ketersediaan Spare Part / RE / non OEM"),
-                           ("J2", "Asset Wellness"), ("K2", "ACR"), ("L2", "MPI"),
+                           ("J2", "Asset Wellness"), ("K2", "ACR"), ("L2", "MPI"), ("M2", "Engineering Judgement"),
                            ("D3", "Kondisi Terkini"), ("E3", "Kategori"), ("F3", "Umur"), ("G3", "Kategori")]:
             ws[cell] = text
-        for column in "BCHIJKL":
+        for column in "BCHIJKLM":
             ws.merge_cells(f"{column}2:{column}3")
         ws.merge_cells("D2:E2")
         ws.merge_cells("F2:G2")
         for r in (2, 3):
-            for column in "BCDEFGHIJKL":
+            for column in "BCDEFGHIJKLM":
                 cell = ws[f"{column}{r}"]
                 cell.fill, cell.font, cell.alignment, cell.border = head_fill, Font(bold=True), center, box
         for i, a in enumerate(rows):
             r = 4 + i
-            values = [a.kks, a.desc, a.condition, a.conditionCategory, a.age, a.ageCategory, a.plan, a.spare, a.wellness, a.acr, a.mpi]
-            for column, value in zip("BCDEFGHIJKL", values):
+            values = [a.kks, a.desc, a.condition, a.conditionCategory, a.age, a.ageCategory, a.plan, a.spare, a.wellness, a.acr, a.mpi, a.judgement]
+            for column, value in zip("BCDEFGHIJKLM", values):
                 cell = ws[f"{column}{r}"]
                 cell.value = value if value not in ("", None) else None
                 cell.border = box
                 cell.alignment = Alignment(vertical="top", wrap_text=column in "CH",
-                                           horizontal="center" if column in "EGJ" else None)
+                                           horizontal="center" if column in "EGJM" else None)
                 if column in "KL":
                     cell.number_format = "0.00"
             if a.ageCategory and not a.ageConfirmed:
@@ -213,7 +215,7 @@ def _plant_totals(report, period):
 
 
 def _distribution_slide(prs, report):
-    """First slide: Wellness distribution per PLTA and for UBP Bukittinggi as a whole, for the latest period."""
+    """First slide: current Wellness (the latest period, after any change) per PLTA and for UBP Bukittinggi."""
     from pptx.chart.data import CategoryChartData
     from pptx.dml.color import RGBColor
     from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
@@ -227,7 +229,7 @@ def _distribution_slide(prs, report):
     ubp = [sum(totals[p][s] for p in PIE_PLANTS) for s in range(3)]
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     title = slide.shapes.add_textbox(Inches(0.3), Inches(0.15), Inches(12.5), Inches(0.7)).text_frame
-    title.text = "DISTRIBUSI ASSET WELLNESS"
+    title.text = "RINGKASAN ASSET WELLNESS SAAT INI"
     run = title.paragraphs[0].runs[0]
     run.font.size, run.font.bold, run.font.color.rgb = Pt(30), True, rgb(TITLE_COLOR)
     sub = title.add_paragraph()
@@ -317,8 +319,8 @@ def report_pptx(report) -> bytes:
     slide = prs.slides.add_slide(prs.slide_layouts[6])
 
     title = slide.shapes.add_textbox(Inches(0.3), Inches(0.15), Inches(7.5), Inches(0.7)).text_frame
-    title.text = report.title.upper()
-    title.paragraphs[0].runs[0].font.size = Pt(30 if len(report.title) <= 22 else 24)
+    title.text = COMPARISON_TITLE.upper()
+    title.paragraphs[0].runs[0].font.size = Pt(24)
     title.paragraphs[0].runs[0].font.bold = True
     title.paragraphs[0].runs[0].font.color.rgb = rgb(TITLE_COLOR)
     if report.subtitle:

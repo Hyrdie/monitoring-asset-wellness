@@ -126,9 +126,29 @@ def test_exports(app):
     assert cell.value == '=HYPERLINK("x")' and cell.data_type == "s"
     full = viewer.get("/api/snapshots/2026-12-02/export")
     assert full.status_code == 200
-    assert load_workbook(io.BytesIO(full.content)).sheetnames == [
-        "Info", "Aset", "Unit", "Prioritas", "FO", "SR & WO", "WO", "Kualitas Data"]
+    book = load_workbook(io.BytesIO(full.content))
+    assert book.sheetnames == ["Info", "Aset", "Unit", "Prioritas", "WO", "Usia Judgement", "Kualitas Data"]
+    priority = list(book["Prioritas"].values)
+    assert priority[0][:2] == ("Kategori", "Keterangan Kategori") and "Jumlah WO" in priority[0]
+    assert priority[1][2] == "BS01AAA10GH001-001" and priority[1][priority[0].index("Jumlah WO")] == 3
+    assert book["Kualitas Data"]["A1"].value == "Temuan"
     assert actions("view").count("table.export") == 2 and "snapshot.export" in actions("view")
+
+    from pptx import Presentation
+    report = viewer.post("/api/exports/wellness-report", json={
+        "format": "pptx", "title": "Hasil Asset Wellness", "periods": ["2 Des 2026"],
+        "rows": [{"label": "Singkarak · Unit 1", "counts": [[1, 1, 0]]}]})
+    assert report.status_code == 200, report.text
+    titles = [slide.shapes[0].text_frame.paragraphs[0].text for slide in Presentation(io.BytesIO(report.content)).slides]
+    assert titles == ["RINGKASAN ASSET WELLNESS SAAT INI", "PERBANDINGAN ASSET WELLNESS"]
+    excel = viewer.post("/api/exports/wellness-report", json={
+        "format": "xlsx", "periods": ["2 Des 2026", "9 Des 2026"],
+        "rows": [{"label": "Singkarak · Unit 1", "counts": [[1, 1, 0], [0, 2, 0]]}],
+        "assets": [{"plant": "Singkarak", "kks": "BS01AAA10GH001-001", "wellness": "KUNING", "judgement": "5 Des 2026"},
+                   {"plant": "Singkarak", "kks": "BS01AAA10GH002-001", "wellness": "KUNING"}]})
+    assert excel.status_code == 200, excel.text
+    sheet = load_workbook(io.BytesIO(excel.content))["Singkarak"]
+    assert [sheet[f"M{r}"].value for r in (2, 4, 5)] == ["Engineering Judgement", "5 Des 2026", None]
 
 
 def test_user_management(app):
@@ -175,3 +195,6 @@ def test_age_confirmations(app):
     assert same["decision"] == "sesuai"
     history = viewer.get("/api/age-confirmations").json()
     assert [(h["username"], h["confirmed"]) for h in history] == [("upl", "M"), ("upl", "ST")]
+    unit = list(load_workbook(io.BytesIO(viewer.get("/api/snapshots/2026-12-02/export").content))["Unit"].values)
+    category = {row[0]: row[unit[0].index("Kategori Umur")] for row in unit[1:]}
+    assert category["BS01AAA10GH001-001"] == "Muda (dikonfirmasi)" and category["BS01AAA10GH002-001"] == "Tua"

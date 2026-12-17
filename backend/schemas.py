@@ -89,6 +89,7 @@ class ReportAsset(BaseModel):
     wellness: str = Field(default="", max_length=16)
     acr: float | None = None
     mpi: float | None = None
+    judgement: str = Field(default="", max_length=40)  # last Engineering Judgement in the data
 
 
 class WellnessReport(BaseModel):

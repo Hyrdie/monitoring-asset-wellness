@@ -3,7 +3,7 @@ import {ApiError, download, request} from './api.js';
 
 export const adminPages = {
   uploads: {label: 'Unggah Data', icon: '⇪', roles: ['admin', 'uploader'],
-    description: 'Unggah workbook CHECK DATA.xlsx. Snapshot baru langsung tampil di dashboard.'},
+    description: 'Unggah workbook Database for Dashboard Asset Wellness. Snapshot baru langsung tampil di dashboard.'},
   users: {label: 'Pengguna', icon: '☺', roles: ['admin'], description: 'Kelola akun, peran, dan akses pengguna.'},
   audit: {label: 'Log Audit', icon: '☰', roles: ['admin'], description: 'Catatan seluruh aktivitas pengguna.'},
 };

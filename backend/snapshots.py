@@ -61,15 +61,6 @@ _TABLES = [(model, key, [c if len(c) == 4 else (*c, _same, _same) for c in cols]
 
 def save(session: Session, dataset: dict, snapshot_date: date, upload_id: int | None = None) -> Snapshot:
     """Store a parsed dataset as the snapshot for its date, replacing any existing one."""
-    # Datasets parsed before LIST WO and column U existed (such as the bundled seed) lack these fields.
-    dataset.setdefault("wo", [])
-    for row in dataset["unitRows"]:
-        row.setdefault("operatingAge", "")
-        row.setdefault("spare", "")
-        row.setdefault("sheetMpi", None)
-        row.setdefault("ageCategory", "")
-        row.setdefault("condition", "")
-        row.setdefault("conditionCategory", "")
     session.execute(delete(Snapshot).where(Snapshot.snapshot_date == snapshot_date))
     snapshot = Snapshot(
         snapshot_date=snapshot_date, upload_id=upload_id, acr_cutoff=dataset["cutoff"], acr_size=dataset["size"],

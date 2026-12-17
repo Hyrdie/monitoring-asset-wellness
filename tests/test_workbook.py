@@ -1,13 +1,7 @@
-import gzip
-import json
-import os
-from pathlib import Path
-
 import pytest
 
 from backend import workbook
 
-SEED = Path(__file__).resolve().parents[1] / "seed" / "2026-12-02.json.gz"
 
 
 def test_parse_rules(workbook_bytes):
@@ -77,22 +71,6 @@ def test_missing_sheet_is_rejected():
         workbook.parse(buffer.getvalue(), "2026-12-02")
 
 
-@pytest.mark.skipif(not os.getenv("WORKBOOK_PATH"), reason="set WORKBOOK_PATH to the 2 Dec 2026 CHECK DATA.xlsx")
-@pytest.mark.skip(reason="The bundled seed comes from the older CHECK DATA.xlsx format.")
-def test_real_workbook_matches_seed():
-    seed = json.load(gzip.open(SEED, "rt", encoding="utf8"))
-    data = workbook.parse(Path(os.environ["WORKBOOK_PATH"]).read_bytes(), seed["snapshot"])
-    data["history"] = workbook.history([(seed["snapshot"], data["unitRows"])])
-    # The seed predates column U, LIST WO and the 7-group priority rule.
-    for row in data["unitRows"]:
-        row.pop("operatingAge")
-        row.pop("spare")
-        row.pop("condition")
-        row.pop("conditionCategory")
-    for key in seed.keys() - {"priority"}:
-        assert data[key] == seed[key], key
-
-
 def test_recent_judgement_is_reviewed():
     assert workbook.reviewed("2026-11-20T00:00:00", "2026-12-02")
     assert workbook.reviewed("2026-09-03", "2026-12-02")  # exactly 90 days
@@ -111,3 +89,25 @@ def test_recent_judgement_is_reviewed():
     assert ranked["D"]["reviewed"]  # a WO whose description does not name its type does not count
 
 
+
+
+def test_wo_count_and_kind():
+    assert workbook.wo_count(["EM (2x)", "CD (3x)", "CM", "catatan lain"]) == 6
+    assert workbook.wo_kind({"type": "EM", "desc": "EM POMPA BOCOR"}) == "EM"
+    assert workbook.wo_kind({"type": "PM", "desc": "CD PENGGANTIAN SEAL"}) == "CD"
+    assert workbook.wo_kind({"type": "EM", "desc": "PERSIAPAN PEKERJAAN"}) == ""
+
+
+def test_judgement_bucket():
+    bucket = lambda judgement: workbook.judgement_bucket(judgement, "2026-12-02")
+    assert [bucket(d) for d in ["2026-11-02", "2026-09-03", "2026-06-05", "2025-12-02", "2025-12-01", "", "2026-12-03"]] == [
+        "≤30 hari", "31–90 hari", "91–180 hari", "181–365 hari", ">1 tahun", "Tanggal kosong/tidak valid", "Tanggal setelah acuan"]
+
+
+def test_quality_issues():
+    asset = {"kks": "A", "plant": "Singkarak", "unit": "Unit 1", "desc": "(ASSET) PUMP", "wellness": "", "operation": "",
+             "install": "", "installRaw": "", "judgement": "", "systems": []}
+    unit = {"kks": "A", "plant": "Singkarak", "unit": "Unit 1", "systems": []}
+    kinds = [f["kind"] for f in workbook.quality_issues([asset], [unit, {**unit, "kks": "B"}], "2026-12-02")]
+    assert kinds == ["Last Wellness kosong/tidak valid", "Install Date kosong/tidak valid", "Status operasi kosong",
+                     "Tanggal Judgement kosong/tidak valid", "KKS tidak ditemukan"]

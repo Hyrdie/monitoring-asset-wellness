@@ -261,3 +261,73 @@ def priority(unit_rows, maximo=None, snapshot=None, wo=None):
 def history(snapshots):
     return [{"date": date, "states": {r["kks"]: r["summaryWell"] for r in rows if r["summaryWell"] in VALID}}
             for date, rows in snapshots]
+
+
+def wo_count(points):
+    """Total WOs in Tindak Lanjut points such as "EM (2x)"; a point without a count is one WO."""
+    total = 0
+    for p in points:
+        m = re.match(r"\s*(?:EM|CM|CD)\b(?:.*?\((\d+)\s*x\))?", p, re.I)
+        if m:
+            total += int(m.group(1) or 1)
+    return total
+
+
+def wo_kind(row):
+    """EM, CM or CD when the WO description names its type, else ""."""
+    found = set(re.findall(r"\b(EM|CM|CD)\b", row["desc"].upper()))
+    return row["type"] if row["type"] in found else min(found, default="")
+
+
+def _days(start, end):
+    try:
+        return (date.fromisoformat(end[:10]) - date.fromisoformat(start[:10])).days
+    except (TypeError, ValueError):
+        return None
+
+
+def full_years(start, end):
+    if not start or start[:10] > end[:10]:
+        return None
+    return int(end[:4]) - int(start[:4]) - (end[5:10] < start[5:10])
+
+
+def judgement_age(judgement, snapshot):
+    return _days(judgement, snapshot) if judgement else None
+
+
+def judgement_bucket(judgement, snapshot):
+    age = judgement_age(judgement, snapshot)
+    if age is None:
+        return "Tanggal kosong/tidak valid"
+    if age < 0:
+        return "Tanggal setelah acuan"
+    for limit, label in [(30, "≤30 hari"), (90, "31–90 hari"), (180, "91–180 hari"), (365, "181–365 hari")]:
+        if age <= limit:
+            return label
+    return ">1 tahun"
+
+
+def quality_issues(maximo, unit_rows, snapshot):
+    """MAXIMO data checks for the assets in the unit sheets, as on the Kualitas Data page."""
+    by_kks = {m["kks"]: m for m in maximo}
+    findings = []
+    for unit in unit_rows:
+        row = by_kks.get(unit["kks"])
+        if row is None:
+            findings.append({**unit, "kind": "KKS tidak ditemukan", "note": "KKS tidak ditemukan pada data aset",
+                             "install": "", "maxAge": None})
+            continue
+        age = full_years(row["install"], snapshot)
+        add = lambda kind, note: findings.append({**row, "kind": kind, "note": note, "maxAge": age})
+        if row["wellness"] not in VALID:
+            add("Last Wellness kosong/tidak valid", "Last Wellness: " + row["wellness"] if row["wellness"] else "Last Wellness kosong")
+        if age is None:
+            add("Install Date kosong/tidak valid", row["installRaw"] or "Install Date kosong")
+        if not row["operation"]:
+            add("Status operasi kosong", "Status operasi kosong")
+        if not row["plant"]:
+            add("PLTA belum terpetakan", "Kode unit tidak dikenali")
+        if not row["judgement"]:
+            add("Tanggal Judgement kosong/tidak valid", "Last Engineering Judgement kosong")
+    return findings

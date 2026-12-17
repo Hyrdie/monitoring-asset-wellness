@@ -1,8 +1,6 @@
 """Admin CLI: python -m backend.manage <command>."""
 import argparse
 import getpass
-import gzip
-import json
 import sys
 from datetime import date
 from pathlib import Path
@@ -15,9 +13,6 @@ from .models import Role, User
 from .schemas import UserCreate
 from .security import hash_password
 
-SEED = Path(__file__).resolve().parents[1] / "seed" / "2026-12-02.json.gz"
-
-
 def create_user(args):
     password = args.password or getpass.getpass("Kata sandi: ")
     body = UserCreate(username=args.username, full_name=args.full_name, role=Role(args.role), password=password)
@@ -29,22 +24,13 @@ def create_user(args):
     print(f"User {body.username} ({body.role.value}) dibuat.")
 
 
-def import_dataset(dataset, snapshot_date):
+def import_workbook(args):
+    snapshot_date = date.fromisoformat(args.date)
+    dataset = workbook.parse(Path(args.path).read_bytes(), args.date)
     with SessionLocal() as db:
         snapshots.save(db, dataset, snapshot_date)
         db.commit()
     print(f"Snapshot {snapshot_date} diimpor: {snapshots.counts(dataset)}")
-
-
-def import_workbook(args):
-    snapshot_date = date.fromisoformat(args.date)
-    import_dataset(workbook.parse(Path(args.path).read_bytes(), args.date), snapshot_date)
-
-
-def import_seed(args):
-    with gzip.open(SEED, "rt", encoding="utf8") as f:
-        dataset = json.load(f)
-    import_dataset(dataset, date.fromisoformat(dataset["snapshot"]))
 
 
 def main():
@@ -58,13 +44,10 @@ def main():
     user.add_argument("--password", help="Tanpa opsi ini kata sandi diminta secara interaktif")
     user.set_defaults(run=create_user)
 
-    book = commands.add_parser("import-workbook", help="Impor workbook CHECK DATA.xlsx sebagai snapshot")
+    book = commands.add_parser("import-workbook", help="Impor workbook Database for Dashboard Asset Wellness sebagai snapshot")
     book.add_argument("path")
     book.add_argument("--date", required=True, help="Tanggal snapshot (YYYY-MM-DD)")
     book.set_defaults(run=import_workbook)
-
-    seed = commands.add_parser("import-seed", help="Impor snapshot bawaan 2 Desember 2026")
-    seed.set_defaults(run=import_seed)
 
     args = parser.parse_args()
     args.run(args)
